@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# airflow-dag and airflow-training stay externally managed.
+resources:
+  - scheduler-rbac.yaml
+  - components.yaml
+  - worker-release.yaml
+  - worker-config.yaml
+components:
+  - ../../migration/airflow-ml
+configMapGenerator:
+  - name: airflow-managed-dags
+    options:
+      disableNameSuffixHash: true
+    files:
+      - dags/common_model_retraining.py
+      - dags/replay_automation.py
+      - dags/rustfs_d_backup_daily.py

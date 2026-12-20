@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-worker-release
+data:
+  image: seonghyeonjo2/final-project:ml-train-sha-058ed6fb2b11f3194eab878c088db807b635df12@sha256:6597e3c634f8399c4395703143aa245ba455d1b84afe9bd297526a0dde55c05f
+  gitCommit: 058ed6fb2b11f3194eab878c088db807b635df12
