@@ -1,5 +1,6 @@
 """Offline only. Render two release ConfigMaps; never submit the embedded Jobs."""
 import argparse
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -42,21 +43,62 @@ def release(name, apps=APPS):
 
 def check_replay_inputs(maps, approved_id):
     """Only public ConfigMap data, keyed by name. No default run selection."""
-    require(maps.get("pipeline-config", {}).get("KAFKA_BOOTSTRAP_SERVERS"),
+    brokers = maps.get("pipeline-config", {}).get("KAFKA_BOOTSTRAP_SERVERS")
+    require(isinstance(brokers, str) and brokers.strip(),
             "Missing pipeline-config Kafka brokers")
     run = maps.get("redis-consumer-run", {})
     active = maps.get("nov-full-20261212-run", {})
     require(re.fullmatch("[a-z0-9][a-z0-9-]{0,62}", approved_id)
             and run.get("RUN_ID") == approved_id, "Unexpected replay ID")
     for key in ("RUN_ID", "ACTION_TOPIC", "REFINED_TOPIC", "DATA06_REPLAY_SPEED"):
-        require(run.get(key) and run[key] == active.get(key), "Replay settings differ: " + key)
+        require(isinstance(run.get(key), str) and run[key].strip() and run[key] == active.get(key),
+                "Replay settings differ: " + key)
+    require(run["ACTION_TOPIC"] != run["REFINED_TOPIC"] and all(
+        re.fullmatch(r"[A-Za-z0-9_.-]{1,249}", run[k]) and run[k] not in (".", "..")
+        for k in ("ACTION_TOPIC", "REFINED_TOPIC")), "Invalid replay topics")
+    speed = float(run["DATA06_REPLAY_SPEED"])
+    # replay_parquet uses the default retention when speed is supplied through this template.
+    require(math.isfinite(speed) and speed > 0 and 10800 / speed > 600, "Unsafe replay speed")
+
+
+def check_dependencies(evidence, approved_id):
+    """Local names and key lists only. No Secret contents or Kubernetes calls."""
+    require(evidence["replay_run_id"] == approved_id, "Airflow replay ID differs")
+    require(evidence["release_template"] is True, "Missing effective --release-template")
+    require(evidence["delta_state_phase"] == "Bound", "Missing bound delta-state")
+    require(evidence["workload_path"] == f"releases/{approved_id}/workload.parquet",
+            "Wrong replay workload")
+    required = {
+        "configmaps": {
+            "delta-storage": {"DATA06_SILVER_DELTA_URI", "core-site.xml"},
+            "day-batch-redis-14e677942425": {"run.py", "boundary_coverage.py", "boundary_evidence.py",
+                                            "boundary_publish.py", "online_commit.py", "daily_interest.py"},
+        },
+        "secret_keys": {
+            "team5-dockerhub": {".dockerconfigjson"},
+            "delta-rustfs-credentials": {"rustfs-spark.jceks"},
+        },
+    }
+    # GitOps checks this reference even when the generated Spark publisher omits it.
+    required["secret_keys"]["fallback-publisher"] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    redis = evidence["online_redis_secret"]
+    require(isinstance(redis, str) and re.fullmatch("[a-z0-9][a-z0-9.-]*", redis), "Invalid Redis reference")
+    required["secret_keys"].setdefault(redis, set()).add("REDIS_URL")
+    for section, objects in required.items():
+        for name, keys in objects.items():
+            found = evidence[section].get(name)
+            require(type(found) is list and all(isinstance(k, str) for k in found)
+                    and keys <= set(found), "Missing external resource or required key")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--inputs", type=Path, help="Local YAML with public ConfigMap data by name")
     parser.add_argument("--run-id")
+    parser.add_argument("--evidence", type=Path, help="Optional local dependency inventory, key names only")
     args = parser.parse_args()
+    if args.evidence and args.inputs is None:
+        parser.error("Evidence requires replay inputs and an approved ID")
     if (args.inputs is None) != (args.run_id is None):
         parser.error("Provide both --inputs and --run-id")
     for role in ROLES:
@@ -66,6 +108,9 @@ if __name__ == "__main__":
     if args.inputs is not None:
         try:
             check_replay_inputs(yaml.safe_load(args.inputs.read_bytes()), args.run_id)
-        except (OSError, yaml.YAMLError, AttributeError, TypeError, ValueError):
-            parser.error("Replay blocked: check brokers, run ID, topics and replay speed")
+            if args.evidence:
+                check_dependencies(yaml.safe_load(args.evidence.read_bytes()), args.run_id)
+        except (OSError, yaml.YAMLError, AttributeError, TypeError, ValueError, KeyError, OverflowError):
+            parser.error("Replay blocked: check public settings and dependency inventory")
         print("Replay inputs match; no Job submitted")
+        print("Local dependency evidence checked" if args.evidence else "External dependencies NOT checked")

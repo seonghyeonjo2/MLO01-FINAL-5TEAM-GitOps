@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -12,7 +13,7 @@ from unittest.mock import patch
 
 import yaml
 
-from verify import APPS, check_replay_inputs, release
+from verify import check_dependencies, APPS, check_replay_inputs, release
 
 
 def load(path):
@@ -86,11 +87,88 @@ class Templates(unittest.TestCase):
                 self.assertEqual(k.read_bytes(), before)
                 self.assertEqual(release(name, dest.parent), data)
 
-    def check_batch(self, data):
+    def test_input_boundaries(self):
+        for speed in ("0", "-1", "nan", "inf", "1", "17.99", "18", "40"):
+            run = dict(self.settings, DATA06_REPLAY_SPEED=speed)
+            maps = {"redis-consumer-run": run, "nov-full-20261212-run": run.copy(),
+                    "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
+            try:
+                speeds.validate_replay_speed(float(speed), speeds.DEFAULT_RETENTION_SECONDS)
+            except ValueError:
+                with self.assertRaises(ValueError):
+                    check_replay_inputs(maps, run["RUN_ID"])
+            else:
+                check_replay_inputs(maps, run["RUN_ID"])
+        for value in (" ", "fake-in", "not a topic"):
+            for key in ("redis-consumer-run", "nov-full-20261212-run"):
+                maps[key].update(DATA06_REPLAY_SPEED="1", REFINED_TOPIC=value)
+            with self.assertRaises(ValueError):
+                check_replay_inputs(maps, run["RUN_ID"])
+
+    def test_ssh_plan_only(self):
+        # plan_for only reads the two local fixtures. Never call reconcile or execute the returned command.
+        run = self.settings["RUN_ID"]
+        request = dict(replay_run_id=run, behavior_topic="fake-in", behavior_end_offsets={"0": 5},
+                       boundary_id="a"*64)
+        flags = ["runner", "--automatic", "--online", "--submit", "--run-id", run,
+                 "--action-topic", "fake-in", "--silver-root", "s3a://fixture", "--watch"]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/"start-offsets.json").write_text(json.dumps(dict(run_id=run, behavior={"0": 1})))
+            for enabled, pinned in (("false", False), ("true", False), ("true", True)):
+                command = flags + (["--release-template"] if pinned else [])
+                (folder/"launch-plan.json").write_text(json.dumps(dict(run_id=run, command_without_start_offsets=command)))
+                with patch.object(os, "environ", {"DAY_CLOSE_RELEASE_TEMPLATE": enabled}):
+                    args, *_, offsets = ssh.plan_for(folder, request, "2026-01-01")
+                self.assertEqual(args.count("--release-template"), int(enabled == "true"))
+                self.assertNotIn("--watch", args)
+                self.assertEqual(offsets, {"0": [1, 5]})
+
+    def test_effective_dependencies(self):
+        run = self.settings["RUN_ID"]
+        for spark in (True, False):
+            job = self.check_batch(self.current["day-close"], online=True,
+                                   online_redis_secret="fixture-redis", interest_definition_version="1",
+                                   spark_publisher=spark)
+            evidence = dict(replay_run_id=run, release_template=True, delta_state_phase="Bound",
+                            workload_path=f"releases/{run}/workload.parquet",
+                            online_redis_secret="fixture-redis", configmaps={}, secret_keys={})
+            # GitOps and the runner have separate contracts. The latter injects the silver path.
+            for manifest in (job, yaml.safe_load(self.current["replay"]["job.yaml"]),
+                             yaml.safe_load(self.current["day-close"]["job.yaml"])):
+                pod, = refs.pods(manifest)
+                self.assertEqual([v["persistentVolumeClaim"]["claimName"] for v in pod["volumes"]
+                                  if "persistentVolumeClaim" in v], ["delta-state"])
+                for kind, name, keys, optional in refs.references(pod):
+                    self.assertFalse(optional)
+                    if kind == "secret" and not keys:
+                        keys = secrets[name]
+                    group = evidence["secret_keys" if kind == "secret" else "configmaps"]
+                    group.setdefault(name, []).extend(keys)
+                if manifest is job:
+                    self.assertEqual("fallback-publisher" in evidence["secret_keys"], not spark)
+                    self.assertNotIn("DATA06_SILVER_DELTA_URI", evidence["configmaps"]["delta-storage"])
+                    self.assertIn("fixture-redis", evidence["secret_keys"])
+            self.assertIn("fallback-publisher", evidence["secret_keys"])
+            check_dependencies(evidence, run)
+            for field, value in (("release_template", False), ("delta_state_phase", "Pending"),
+                                 ("workload_path", "old"), ("replay_run_id", "old")):
+                with self.assertRaises(ValueError):
+                    check_dependencies({**evidence, field: value}, run)
+            for group in ("configmaps", "secret_keys"):
+                for name, keys in evidence[group].items():
+                    if name in ("redis-consumer-run", "pipeline-config"):
+                        continue  # Verified separately by check_replay_inputs.
+                    for key in set(keys):
+                        partial = {**evidence[group], name: [k for k in keys if k != key]}
+                        with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                            check_dependencies({**evidence, group: partial}, run)
+
+    def check_batch(self, data, **options):
         args = SimpleNamespace(template=BATCH, automatic=True, release_template=True,
             namespace="default", run_id="offline-01", retry_day=None, october_parquet="/fake",
             kafka="offline.invalid", refined_topic="fake", redis_group="fake", bronze_root="/fake",
-            silver_root="/fake", start_offsets={}, wait_seconds=1)
+            silver_root="/fake", start_offsets={"0": 1}, wait_seconds=1, **options)
         with patch.object(runner, "kube", side_effect=["", json.dumps({"data": data})]):
             job = runner.day_job(args, datetime(2026, 1, 2, tzinfo=timezone.utc),
                                  {"boundary_id": "offline"}, {}, {}, "/fake/completion")
@@ -99,6 +177,7 @@ class Templates(unittest.TestCase):
         self.assertEqual([c["name"] for c in stages],
                          ["wait-for-processing", "quality", "rank", "interest", "publish"])
         self.assertEqual({c["image"] for c in stages}, {data["image"]})
+        return job
 
     def test_existing_day_keeps_original_image(self):
         args = SimpleNamespace(namespace="default", template=BATCH)
@@ -170,5 +249,9 @@ if __name__ == "__main__":
     runner = load(BATCH.with_name("boundary_runner.py"))
     sys.path[:0] = [str(K8S / "ci-cd" / sub) for sub in ("argocd", "dispatcher")]
     import gitops_main as writer
+    import external_refs as refs
+    secrets = yaml.safe_load((K8S/"ci-cd/config/contracts.yaml").read_bytes())["secrets"]
+    ssh = load(root/"mlops/deploy/airflow/day_close_ssh.py")
+    speeds = load(root/"data-pipeline/data06/replay_policy.py")
     import rollout
     unittest.main()

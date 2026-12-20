@@ -1,6 +1,6 @@
 # 재생기와 일 배치의 다음 실행 설정
 
-엔코아 infra;#338의 a86b089 기준이다. apps/replay와 apps/day-close는 각각 replay-template,
+엔코아 infra;#338의 2531368 기준으로 로컬 대조했다. apps/replay와 apps/day-close는 각각 replay-template,
 day-close-template ConfigMap 하나만 생성한다. job.yaml.txt는 job.yaml 키에 들어가는
 입력이다. 파일을 직접 적용하지 않는다. 이미지 변경은 각 kustomization.yaml의
 image 리터럴에서만 한다. 실행 ID, 날짜, 완료 파일, 오프셋과 체크포인트는 이관하지 않는다.
@@ -48,3 +48,34 @@ wait-for-processing과 interest를 포함한 다섯 단계를 구성한다.
   실행기 호환성을 확인한 뒤 기존 실행 기록, 처리 위치와 완료 파일을 검토한다.
 
 공용 Job 생성, 과거 실행 재시도, 재생 시작과 운영 동기화는 이 로컬 검사에 포함하지 않는다.
+
+
+## 11-16-8 재생기·일 배치 외부 리소스 대조
+
+기존 입력 검사에 다음 옵션을 더하면 로컬에 준비된 외부 리소스 목록까지 검사한다.
+실제 클러스터나 SSH 서버에는 접속하지 않는다. --evidence를 생략하면 외부 리소스는 미확인이다.
+
+~~~text
+python -B migration/job-templates/verify.py --inputs <공개설정.yaml> --run-id <승인된-실행-ID> --evidence <로컬-목록.yaml>
+~~~
+
+| 로컬 목록 항목 | 확인할 내용 |
+| --- | --- |
+| replay_run_id | airflow-training의 REPLAY_RUN_ID. 두 재생 설정 및 승인된 ID와 일치해야 한다. |
+| release_template | 제어 서버에서 조립한 최종 명령에 --release-template이 한 번 포함되는지 확인한 불리언 값. DAY_CLOSE_RELEASE_TEMPLATE=true 또는 기존 실행 계획에서 지정한다. |
+| delta_state_phase, workload_path | delta-state PVC의 Bound 상태와 releases/<실행 ID>/workload.parquet 상대 경로 |
+| online_redis_secret | 온라인 게시 실행 계획이 참조하는 Redis Secret 이름 |
+| configmaps | ConfigMap 이름을 키로 하고 키 이름 목록을 값으로 둔다. delta-storage와 day-batch-redis-14e677942425를 검사한다. |
+| secret_keys | Secret 이름별 키 이름 목록만 사용한다. team5-dockerhub, delta-rustfs-credentials, fallback-publisher와 온라인 Redis를 검사한다. |
+
+재생 속도는 현 템플릿의 기본 보존 시간 10,800초를 속도로 나눈 값이 600초보다 커야 한다.
+행동 토픽과 정제 토픽은 구분한다. 시험에서는 엔코아 replay_policy의 판정과 대조한다.
+
+GitOps 매니페스트는 delta-storage의 DATA06_SILVER_DELTA_URI와 fallback-publisher를 참조한다.
+#286 실행기는 Silver 경로를 인자로 대체하고 Spark 게시 모드에서는 fallback-publisher를 제외한다.
+배포 원본과 실행기의 참조를 합쳐 검사한다. 별도 실행 템플릿의 batch-code 볼륨은 run.py,
+boundary_coverage.py, boundary_evidence.py, boundary_publish.py, online_commit.py,
+daily_interest.py를 덮어쓴다. 키 존재만으로 이미지 내 코드와 실제 실행 코드의 일치를 보장하지 않는다.
+
+로컬 목록은 운영 증빙을 대신하지 않는다. 실제 입력 파일 내용, ConfigMap 코드 해시, PVC 접근 권한,
+제어 서버의 실행 옵션 및 실행 ID는 전환 전에 별도로 확인한다. 원본 리소스 덤프와 비밀값은 넣지 않는다.
