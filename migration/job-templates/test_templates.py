@@ -82,7 +82,12 @@ class Templates(unittest.TestCase):
                 if name == "replay":
                     replay.prepare(new, self.settings, "offline-01")
                 else:
-                    self.check_batch(new)
+                    job = self.check_batch(new)
+                    spec = job["spec"]["template"]["spec"]
+                    self.assertNotIn("batch-code", {v["name"] for v in spec["volumes"]})
+                    self.assertIn("sha256sum -c", spec["initContainers"][0]["args"][2])
+                    for c in spec["initContainers"] + spec["containers"]:
+                        self.assertFalse(any(m["mountPath"].startswith("/opt/") for m in c["volumeMounts"]))
                 writer.update(Path(tmp), {name: {"images": {name: data["image"]}}})
                 self.assertEqual(k.read_bytes(), before)
                 self.assertEqual(release(name, dest.parent), data)
@@ -126,8 +131,11 @@ class Templates(unittest.TestCase):
 
     def test_effective_dependencies(self):
         run = self.settings["RUN_ID"]
-        for spark in (True, False):
-            job = self.check_batch(self.current["day-close"], online=True,
+        old = self.current["day-close"]
+        image = "seonghyeonjo2/final-project:daily-batch-sha-abcdef0@sha256:" + "f"*64
+        new = {"image": image, "job.yaml": old["job.yaml"].replace(old["image"], image)}
+        for data, spark in ((old, True), (old, False), (new, True), (new, False)):
+            job = self.check_batch(data, online=True,
                                    online_redis_secret="fixture-redis", interest_definition_version="1",
                                    spark_publisher=spark)
             evidence = dict(replay_run_id=run, release_template=True, delta_state_phase="Bound",
@@ -150,11 +158,13 @@ class Templates(unittest.TestCase):
                     self.assertNotIn("DATA06_SILVER_DELTA_URI", evidence["configmaps"]["delta-storage"])
                     self.assertIn("fixture-redis", evidence["secret_keys"])
             self.assertIn("fallback-publisher", evidence["secret_keys"])
-            check_dependencies(evidence, run)
+            self.assertEqual("day-batch-redis-14e677942425" in evidence["configmaps"],
+                             ":daily-batch-sha-" not in data["image"])
+            check_dependencies(evidence, run, data["image"])
             for field, value in (("release_template", False), ("delta_state_phase", "Pending"),
                                  ("workload_path", "old"), ("replay_run_id", "old")):
                 with self.assertRaises(ValueError):
-                    check_dependencies({**evidence, field: value}, run)
+                    check_dependencies({**evidence, field: value}, run, data["image"])
             for group in ("configmaps", "secret_keys"):
                 for name, keys in evidence[group].items():
                     if name in ("redis-consumer-run", "pipeline-config"):
@@ -162,7 +172,7 @@ class Templates(unittest.TestCase):
                     for key in set(keys):
                         partial = {**evidence[group], name: [k for k in keys if k != key]}
                         with self.subTest(name=name, key=key), self.assertRaises(ValueError):
-                            check_dependencies({**evidence, group: partial}, run)
+                            check_dependencies({**evidence, group: partial}, run, data["image"])
 
     def check_batch(self, data, **options):
         args = SimpleNamespace(template=BATCH, automatic=True, release_template=True,
@@ -178,6 +188,27 @@ class Templates(unittest.TestCase):
                          ["wait-for-processing", "quality", "rank", "interest", "publish"])
         self.assertEqual({c["image"] for c in stages}, {data["image"]})
         return job
+
+    def test_retry_preserves_code_source(self):
+        args = SimpleNamespace(namespace="default", template=BATCH)
+        old = json.loads(BATCH.read_bytes())
+        pod = old["spec"]["template"]["spec"]
+        for c in pod["initContainers"] + pod["containers"]:
+            c["image"] = "seonghyeonjo2/final-project:daily-batch-sha-123abcd@sha256:" + "a"*64
+        for legacy in (True, False):
+            if not legacy:
+                pod["volumes"] = [v for v in pod["volumes"] if v["name"] != "batch-code"]
+                for c in pod["initContainers"] + pod["containers"]:
+                    c["volumeMounts"] = [m for m in c["volumeMounts"] if m["name"] != "batch-code"]
+            with patch.object(runner, "kube", return_value=json.dumps(old)) as read:
+                manifest, image = runner.release_input(args, "day-close-a2-auto", 2)
+                self.assertEqual(read.call_count, 1)
+                result = manifest["spec"]["template"]["spec"]
+                self.assertEqual(result["volumes"], pod["volumes"])
+                for c, prev in zip(result["initContainers"] + result["containers"],
+                                   pod["initContainers"] + pod["containers"], strict=True):
+                    self.assertEqual(image, prev["image"])
+                    self.assertEqual(c["volumeMounts"], prev["volumeMounts"])
 
     def test_existing_day_keeps_original_image(self):
         args = SimpleNamespace(namespace="default", template=BATCH)

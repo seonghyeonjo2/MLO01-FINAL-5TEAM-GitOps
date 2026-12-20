@@ -65,7 +65,7 @@ python -B migration/job-templates/verify.py --inputs <공개설정.yaml> --run-i
 | release_template | 제어 서버에서 조립한 최종 명령에 --release-template이 한 번 포함되는지 확인한 불리언 값. DAY_CLOSE_RELEASE_TEMPLATE=true 또는 기존 실행 계획에서 지정한다. |
 | delta_state_phase, workload_path | delta-state PVC의 Bound 상태와 releases/<실행 ID>/workload.parquet 상대 경로 |
 | online_redis_secret | 온라인 게시 실행 계획이 참조하는 Redis Secret 이름 |
-| configmaps | ConfigMap 이름을 키로 하고 키 이름 목록을 값으로 둔다. delta-storage와 day-batch-redis-14e677942425를 검사한다. |
+| configmaps | ConfigMap 이름을 키로 하고 키 이름 목록을 값으로 둔다. delta-storage를 검사하고 기존 버전 태그에서만 day-batch-redis-14e677942425도 확인한다. |
 | secret_keys | Secret 이름별 키 이름 목록만 사용한다. team5-dockerhub, delta-rustfs-credentials, fallback-publisher와 온라인 Redis를 검사한다. |
 
 재생 속도는 현 템플릿의 기본 보존 시간 10,800초를 속도로 나눈 값이 600초보다 커야 한다.
@@ -73,9 +73,15 @@ python -B migration/job-templates/verify.py --inputs <공개설정.yaml> --run-i
 
 GitOps 매니페스트는 delta-storage의 DATA06_SILVER_DELTA_URI와 fallback-publisher를 참조한다.
 #286 실행기는 Silver 경로를 인자로 대체하고 Spark 게시 모드에서는 fallback-publisher를 제외한다.
-배포 원본과 실행기의 참조를 합쳐 검사한다. 별도 실행 템플릿의 batch-code 볼륨은 run.py,
-boundary_coverage.py, boundary_evidence.py, boundary_publish.py, online_commit.py,
-daily_interest.py를 덮어쓴다. 키 존재만으로 이미지 내 코드와 실제 실행 코드의 일치를 보장하지 않는다.
+배포 원본과 실행기의 참조를 합쳐 검사한다. 새 일 배치는 엔코아의 변경된 #286 실행기와 --release-template을 함께 사용한다.
+daily-batch-sha 태그와 digest가 고정된 신규 Job은 다섯 단계에서 batch-code 마운트를 제거한다.
+대기 단계에서 /opt/data09/day-close.sha256으로 run.py, boundary_coverage.py, boundary_evidence.py,
+boundary_publish.py, online_commit.py와 /opt/data06/online_features/daily_interest.py를 검사한다.
+검사 목록이 없는 과거 SHA 이미지는 실행이 차단되므로 새로 빌드하고 검증한 이미지로 전환해야 한다.
+
+현재 daily-batch-v1은 기존 코드 ConfigMap이 필요하다. 재시도는 직전 Job의 이미지와 코드 공급 방식을
+유지하므로 기존 실행이 끝나기 전에는 해당 ConfigMap을 삭제하지 않는다. day-close-template과
+delta-storage는 계속 필요하다. 이미지 변경만으로 기존 실행기의 코드는 바뀌지 않는다.
 
 로컬 목록은 운영 증빙을 대신하지 않는다. 실제 입력 파일 내용, ConfigMap 코드 해시, PVC 접근 권한,
 제어 서버의 실행 옵션 및 실행 ID는 전환 전에 별도로 확인한다. 원본 리소스 덤프와 비밀값은 넣지 않는다.

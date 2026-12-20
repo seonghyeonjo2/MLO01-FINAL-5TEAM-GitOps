@@ -61,7 +61,7 @@ def check_replay_inputs(maps, approved_id):
     require(math.isfinite(speed) and speed > 0 and 10800 / speed > 600, "Unsafe replay speed")
 
 
-def check_dependencies(evidence, approved_id):
+def check_dependencies(evidence, approved_id, image):
     """Local names and key lists only. No Secret contents or Kubernetes calls."""
     require(evidence["replay_run_id"] == approved_id, "Airflow replay ID differs")
     require(evidence["release_template"] is True, "Missing effective --release-template")
@@ -71,14 +71,16 @@ def check_dependencies(evidence, approved_id):
     required = {
         "configmaps": {
             "delta-storage": {"DATA06_SILVER_DELTA_URI", "core-site.xml"},
-            "day-batch-redis-14e677942425": {"run.py", "boundary_coverage.py", "boundary_evidence.py",
-                                            "boundary_publish.py", "online_commit.py", "daily_interest.py"},
         },
         "secret_keys": {
             "team5-dockerhub": {".dockerconfigjson"},
             "delta-rustfs-credentials": {"rustfs-spark.jceks"},
         },
     }
+    if not re.fullmatch(r"seonghyeonjo2/final-project:daily-batch-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}", image):
+        required["configmaps"]["day-batch-redis-14e677942425"] = {
+            "run.py", "boundary_coverage.py", "boundary_evidence.py",
+            "boundary_publish.py", "online_commit.py", "daily_interest.py"}
     # GitOps checks this reference even when the generated Spark publisher omits it.
     required["secret_keys"]["fallback-publisher"] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
     redis = evidence["online_redis_secret"]
@@ -102,14 +104,16 @@ if __name__ == "__main__":
     if (args.inputs is None) != (args.run_id is None):
         parser.error("Provide both --inputs and --run-id")
     for role in ROLES:
-        release(role)
+        rendered = release(role)
+        if role == "day-close":
+            batch_image = rendered["image"]
         print(role, "template only OK")
 
     if args.inputs is not None:
         try:
             check_replay_inputs(yaml.safe_load(args.inputs.read_bytes()), args.run_id)
             if args.evidence:
-                check_dependencies(yaml.safe_load(args.evidence.read_bytes()), args.run_id)
+                check_dependencies(yaml.safe_load(args.evidence.read_bytes()), args.run_id, batch_image)
         except (OSError, yaml.YAMLError, AttributeError, TypeError, ValueError, KeyError, OverflowError):
             parser.error("Replay blocked: check public settings and dependency inventory")
         print("Replay inputs match; no Job submitted")
