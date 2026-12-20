@@ -3,10 +3,8 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
-import tempfile
 
 import yaml
 
@@ -66,26 +64,16 @@ def verify(inputs, app=APP):
     pair(release)
     expected = yaml.safe_load(inputs[EXECUTOR][TEMPLATE])
     update(expected, release)
-    with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp)
-        base = work / "base"
-        base.mkdir()
-        for name in ("components.yaml", "worker-release.yaml", "scheduler-rbac.yaml", "kustomization.yaml"):
-            shutil.copyfile(app / name, base / name)
-        (work / "ml").mkdir()
-        shutil.copyfile(HERE / "kustomization.yaml", work / "ml/kustomization.yaml")
-        docs = [{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
-                 "data": data} for name, data in inputs.items()]
-        (work / "inputs.yaml").write_bytes(yaml.safe_dump_all(docs).encode())
-        (work / "kustomization.yaml").write_bytes(
-            b"resources: [base, inputs.yaml]\ncomponents: [ml]\n")
-        proc = subprocess.run(["kubectl", "kustomize", str(work)], capture_output=True, check=True)
-        rendered = config_maps(yaml.safe_load_all(proc.stdout))
+    proc = subprocess.run(["kubectl", "kustomize", str(app)], capture_output=True, check=True)
+    rendered = config_maps(yaml.safe_load_all(proc.stdout))
     require(set(rendered) == {CONFIG, EXECUTOR, RELEASE, "airflow-control-config"},
             "Unexpected ConfigMap ownership")
     require(rendered[RELEASE] == release and rendered[CONFIG] == {**inputs[CONFIG], COMMIT: release["gitCommit"]},
             "Unexpected Airflow config change")
-    require(yaml.safe_load(rendered[EXECUTOR][TEMPLATE]) == expected, "Unexpected worker template change")
+    require(set(rendered[EXECUTOR]) == {TEMPLATE} and
+            yaml.safe_load(rendered[EXECUTOR][TEMPLATE]) == expected,
+            "Unexpected worker template change")
+    return rendered
 
 
 def check_snapshot(inputs):

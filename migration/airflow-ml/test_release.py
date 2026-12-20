@@ -2,69 +2,93 @@ from pathlib import Path
 import unittest
 import tempfile
 import shutil
+import subprocess
 
 import yaml
 
-from verify import APP, COMMIT, CONFIG, EXECUTOR, TEMPLATE, check_snapshot, verify
+from verify import (APP, HERE, COMMIT, CONFIG, EXECUTOR, TEMPLATE, RELEASE,
+                    check_snapshot, verify)
 
 
-def fixture():
-    pod = {"apiVersion": "v1", "kind": "Pod", "spec": {
-        "containers": [{"name": "base", "image": "old",
-                        "env": [{"name": COMMIT, "value": "old"}],
-                        "envFrom": [{"configMapRef": {"name": "airflow-training"}}]}],
-        "volumes": [{"name": "shared", "persistentVolumeClaim": {"claimName": "airflow-shared"}}]}}
-    return {CONFIG: {COMMIT: "old", "ML_RETRAINING_OUTPUT_ROOT": "/offline/keep"},
-            EXECUTOR: {TEMPLATE: yaml.safe_dump(pod)}}
+def render(app):
+    docs = yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(app)]))
+    return {(d["kind"], d["metadata"]["name"]): d for d in docs}
 
 
 class ReleaseTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.original = render(APP)
+        cls.inputs = {n: cls.original["ConfigMap", n]["data"] for n in (CONFIG, EXECUTOR)}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.app = root / "apps/airflow"
+        shutil.copytree(APP, self.app)
+        component = root / "migration/airflow-ml"
+        component.mkdir(parents=True)
+        shutil.copyfile(HERE / "kustomization.yaml", component / "kustomization.yaml")
+        self.path = self.app / "worker-release.yaml"
+
+    def release(self, commit, image_commit, digest):
+        doc = yaml.safe_load(self.path.read_bytes())
+        doc["data"] = {"gitCommit": commit, "image":
+                       "seonghyeonjo2/final-project:ml-train-sha-" + image_commit + digest}
+        self.path.write_bytes(yaml.safe_dump(doc).encode())
+
     def test_current(self):
-        verify(fixture())
+        verify(self.inputs, self.app)
+        self.assertNotIn(("ConfigMap", "airflow-training"), self.original)
+        self.assertNotIn(("ConfigMap", "airflow-dag"), self.original)
 
-    def test_next(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            app = Path(tmp) / "app"
-            shutil.copytree(APP, app)
-            path = app / "worker-release.yaml"
-            doc = yaml.safe_load(path.read_bytes())
-            release = doc["data"]
-            release["image"] = release["image"].split("ml-train-sha-")[0] + "ml-train-sha-" + "a"*40 + "@sha256:" + "b"*64
-            path.write_bytes(yaml.safe_dump(doc).encode())
-            with self.assertRaises(ValueError):
-                verify(fixture(), app)
-            release["gitCommit"] = "a"*40
-            path.write_bytes(yaml.safe_dump(doc).encode())
-            verify(fixture(), app)
-            release["image"] = release["image"].split("@")[0]
-            path.write_bytes(yaml.safe_dump(doc).encode())
-            with self.assertRaises(ValueError):
-                verify(fixture(), app)
+    def test_next_and_restore(self):
+        before = self.path.read_bytes()
+        commit = "a"*40 if self.inputs[CONFIG][COMMIT] != "a"*40 else "b"*40
+        self.release(commit, commit, "@sha256:" + "c"*64)
+        result = verify(self.inputs, self.app)
+        self.assertEqual(result[CONFIG][COMMIT], commit)
+        after = render(self.app)
+        self.assertEqual(after.keys(), self.original.keys())
+        self.assertEqual({k for k in after if self.original[k] != after[k]},
+                         {("ConfigMap", n) for n in (CONFIG, EXECUTOR, RELEASE)})
+        self.path.write_bytes(before)
+        self.assertEqual(render(self.app), self.original)
 
-    def test_snapshot_drift(self):
+    def test_mismatched_commit(self):
+        self.release("a"*40, "b"*40, "@sha256:"+"c"*64)
         with self.assertRaises(ValueError):
-            check_snapshot(fixture())
+            verify(self.inputs, self.app)
+
+    def test_no_digest(self):
+        self.release("a"*40, "a"*40, "")
+        with self.assertRaises(ValueError):
+            verify(self.inputs, self.app)
+
+    def test_drift(self):
+        with self.assertRaises(ValueError):
+            check_snapshot({CONFIG: {COMMIT: "incorrect"}})
+
+    def test_memory_change(self):
+        path = self.app / "worker-config.yaml"
+        path.write_bytes(path.read_bytes().replace(b"10Gi", b"11Gi"))
+        with self.assertRaises(ValueError):
+            verify(self.inputs, self.app)
 
     def test_missing_output(self):
-        inputs = fixture()
-        del inputs[CONFIG]["ML_RETRAINING_OUTPUT_ROOT"]
         with self.assertRaises(ValueError):
-            verify(inputs)
+            verify({**self.inputs, CONFIG: {COMMIT: "old"}}, self.app)
 
     def test_duplicate_commit(self):
-        inputs = fixture()
-        pod = yaml.safe_load(inputs[EXECUTOR][TEMPLATE])
-        env = pod["spec"]["containers"][0]["env"]
-        env.append(dict(env[0]))
-        inputs[EXECUTOR][TEMPLATE] = yaml.safe_dump(pod)
+        pod = yaml.safe_load(self.inputs[EXECUTOR][TEMPLATE])
+        pod["spec"]["containers"][0]["env"].append({"name": COMMIT, "value": "old"})
         with self.assertRaises(ValueError):
-            verify(inputs)
+            verify({**self.inputs, EXECUTOR: {TEMPLATE: yaml.safe_dump(pod)}}, self.app)
 
     def test_no_training_overwrite(self):
-        inputs = fixture()
-        inputs["airflow-training"] = {}
         with self.assertRaises(ValueError):
-            verify(inputs)
+            verify({**self.inputs, "airflow-training": {}}, self.app)
 
 
 if __name__ == "__main__":
