@@ -6,7 +6,7 @@
 
 | ConfigMap | 관리 범위 |
 | --- | --- |
-| airflow-config | worker-config.yaml에 기존 학습 출력 경로를 보존하고 학습 커밋만 교체 |
+| airflow-config | 일반 학습 출력 루트를 고정하고 학습 이미지 교체 시 커밋만 변경 |
 | airflow-executor | worker-config.yaml에 기존 7Gi 요청과 10Gi 상한, 볼륨 및 계정 설정 유지 |
 | airflow-worker-release | worker-release.yaml에서 전체 커밋 및 digest 지정 |
 | airflow-training | 외부 관리. 마감별 명세, 구매 전환 입력, 실험 ID와 재생 설정 유지 |
@@ -31,16 +31,16 @@ worker-config.yaml 단독 적용은 금지한다. 교체 전용 자리표시자�
 ```text
 python -B migration/airflow-ml/test_release.py
 kubectl kustomize apps/airflow
-python -B migration/airflow-ml/verify.py <기준-ConfigMap-두개.yaml>
+python -B migration/airflow-ml/verify.py <기준-ConfigMap-두개.yaml> --compare-cutover
 ```
 
 첫 명령은 실제 앱 복사본에서 가상 버전 교체와 복원 및 잘못된 입력을 시험한다.
 마지막 명령에는 별도 보관한 11-3 기준 airflow-config와 airflow-executor 두 YAML 문서만 사용한다.
 Secret이나 전체 클러스터 덤프를 넣지 않는다. 키 목록과 값별 SHA-256 앞 12자를 확인하고
-렌더링 결과에서 교체 대상 외 필드가 보존됐는지 검사한다. 해시는 배포 승인에 사용하지 않는다.
+기존 리허설 루트에서 일반 루트로 바뀌는 것과 DAG 볼륨 전환을 별도로 대조한다. 해시는 배포 승인에 사용하지 않는다.
 검사기는 로컬 도구로 Jenkins나 Argo CD에서 자동 호출되지 않는다.
 
-기존 출력 경로는 리허설용 경로다. 다음 재학습 전에 대상 경로와 실행 상태를 확인한다.
+기존 리허설 출력 경로의 전환 조건은 아래 11-16-6을 따른다.
 #283 별도 템플릿과 일 배치 이미지에는 이 컴포넌트가 적용되지 않는다.
 이미 실행 중인 DAG의 버전 고정은 별도 확인이 필요하다.
 
@@ -66,7 +66,7 @@ OutOfSync / Healthy였다. 저장 기록에 남은 패치 6개의 내용과 현�
 | Airflow 본체 | migrate, api, scheduler, dag-processor 모두 airflow-control-sha-27e1cbd이며 저장한 파드의 digest와 일치 |
 | ConfigMap | airflow-config 9개, airflow-control-config 11개, airflow-executor 1개, airflow-worker-release 2개의 저장 지문 일치 |
 | 학습 워커 | ml-train-sha-058ed6f…와 digest 6597e3c634f8…가 실행기와 릴리스에서 일치. 전체 커밋은 worker-release.yaml 참조 |
-| 출력 경로 | GitOps는 기존 리허설 하위 경로를 유지한다. 엔코아 기본 경로는 /opt/airflow/shared/retraining이다. 재학습 전 별도 확정이 필요하다 |
+| 출력 경로 | 당시 GitOps에는 리허설 하위 경로가 있었다. 11-16-6에서 일반 실행 루트로 변경했다 |
 | 메모리 | 학습 요청은 모두 7Gi다. GitOps와 저장 기록에는 상한 10Gi가 있고 엔코아 기본 템플릿에는 상한이 없다 |
 | 스케줄러 볼륨 | 저장 지문은 airflow-executor 단일 ConfigMap과 일치한다. GitOps의 두 템플릿 투영 및 airflow-task-sha-94cecde 사용은 미확인 |
 
@@ -96,4 +96,35 @@ DAG를 실행하지 않는다. 외부 ConfigMap 실물, 학습 파드 기동, �
 
 ~~~text
 python -B migration/airflow-ml/test_alignment.py <엔코아_저장소_경로>
+~~~
+
+
+## 11-16-6 학습 출력과 실행별 설정
+
+GitOps의 일반 실행 기준은 airflow-shared PVC의 /opt/airflow/shared/retraining이다.
+엔코아 mlops/replay_training.py는 이 경로 바로 아래의 <run_id>/incoming/common-request.json을
+찾아 replay_run_id와 cutoff_utc가 일치하는 요청 하나와 같은 폴더의 sources.json을 읽는다.
+재생 전체의 REPLAY_RUN_ID와 각 마감의 학습 run_id를 구분한다. 기존 결과를 옮기거나 복사하지 않는다.
+
+| 관리 주체 | 설정과 변경 시점 |
+| --- | --- |
+| GitOps airflow-config | ML_RETRAINING_OUTPUT_ROOT는 일반 루트로 고정한다. ML_TRAINING_GIT_COMMIT은 승인한 학습 이미지에서 생성한다. |
+| 외부 airflow-training | 재생 시작 전에 REPLAY_RUN_ID, REPLAY_FIRST_CUTOFF_UTC, REPLAY_INTERVAL_HOURS를 함께 준비한다. ML_REQUIRE_CUTOFF_MANIFESTS는 1이고 MLFLOW_EXPERIMENT_ID도 필요하다. |
+| ML 입력 담당 | 마감별 명세는 실행별로 준비한다. 고정 입력을 쓰는 경우에만 ML_RECOMMENDATION_INPUT_MANIFEST와 ML_RECOMMENDATION_INPUT_SHA256, ML_CONVERSION_RUN_SPEC과 ML_CONVERSION_SPEC_SHA256을 각각 쌍으로 설정한다. 빈 값 두 개는 미설정과 다르다. |
+
+### 전환 조건
+
+1. 기존 리허설의 실행·대기·재시도와 #283 전용 워커가 기존 루트를 계속 쓰는지 확인한다.
+   남아 있거나 확인할 수 없으면 GitOps main 반영을 보류한다. 새 루트에서 기존 하위 경로를 자동 탐색하지 않는다.
+2. 다음 마감의 입력 두 파일과 PVC 접근 권한을 확인한다. 외부 airflow-training과 뒤에서 주입되는 Secret이
+   관리 필드를 덮어쓰지 않아야 한다. Secret 값이나 실환경 덤프는 저장소에 넣지 않는다.
+3. envFrom으로 읽는 값은 실행 중인 프로세스에 자동 갱신되지 않는다. 승인된 유휴 시간에만
+   본체와 새 태스크의 설정 일치를 확인하고 재생을 시작한다. 복구 시 기존 루트와 해당 실행 설정을 함께 대조한다.
+
+선택한 비밀 아닌 환경변수의 JSON 객체만 표준 입력으로 전달한다. 전체 ConfigMap 문서나 Secret을 전달하지 않는다.
+로컬 검사기는 엔코아의 ReplaySchedule을 사용한다. 명세 파일의 실제 해시, PVC 내용, 실행 중인 작업,
+운영 환경변수는 확인하지 않는다. 이 검사는 Jenkins 또는 Argo CD가 자동으로 실행하지 않는다.
+
+~~~text
+python -B migration/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json
 ~~~

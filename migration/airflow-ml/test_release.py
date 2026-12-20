@@ -76,6 +76,17 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.inputs, self.app)
 
+    def test_root_cutover_is_explicit(self):
+        from verify import ROOT_DIR, LEGACY, OUTPUT
+        old = {**self.inputs, CONFIG: {**self.inputs[CONFIG], OUTPUT: LEGACY}}
+        with self.assertRaises(ValueError):
+            verify(old, self.app)
+        self.assertEqual(verify(old, self.app, migrate_root=True)[CONFIG][OUTPUT], ROOT_DIR)
+        self.assertEqual(old[CONFIG][OUTPUT], LEGACY)
+        for path in (ROOT_DIR + "/other", "/", ROOT_DIR + "/../logs"):
+            with self.assertRaises(ValueError):
+                verify({**old, CONFIG: {**old[CONFIG], OUTPUT: path}}, self.app, migrate_root=True)
+
     def test_missing_output(self):
         with self.assertRaises(ValueError):
             verify({**self.inputs, CONFIG: {COMMIT: "old"}}, self.app)

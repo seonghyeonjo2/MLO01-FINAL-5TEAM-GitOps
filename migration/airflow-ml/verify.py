@@ -55,11 +55,18 @@ def update(pod, release):
     entries[0]["value"] = release["gitCommit"]
 
 
-def verify(inputs, app=APP):
+OUTPUT = "ML_RETRAINING_OUTPUT_ROOT"
+ROOT_DIR = "/opt/airflow/shared/retraining"
+LEGACY = ROOT_DIR + "/retries/rehearsal-ml-20261210-correction-20261209"
+
+
+def verify(inputs, app=APP, *, migrate_root=False):
     require(set(inputs) == {CONFIG, EXECUTOR} and set(inputs[EXECUTOR]) == {TEMPLATE},
             "Expected only airflow-config and airflow-executor")
     require(inputs[CONFIG].get("ML_RETRAINING_OUTPUT_ROOT") and COMMIT in inputs[CONFIG],
             "Missing training output root or commit")
+    require(inputs[CONFIG][OUTPUT] == (LEGACY if migrate_root else ROOT_DIR),
+            "Output root change requires a separate cutover check")
     release = yaml.safe_load((app / "worker-release.yaml").read_bytes())["data"]
     pair(release)
     expected = yaml.safe_load(inputs[EXECUTOR][TEMPLATE])
@@ -69,7 +76,7 @@ def verify(inputs, app=APP):
     rendered = config_maps(yaml.safe_load_all(proc.stdout))
     require(set(rendered) == {CONFIG, EXECUTOR, RELEASE, "airflow-control-config", "airflow-managed-dags"},
             "Unexpected ConfigMap ownership")
-    require(rendered[RELEASE] == release and rendered[CONFIG] == {**inputs[CONFIG], COMMIT: release["gitCommit"]},
+    require(rendered[RELEASE] == release and rendered[CONFIG] == {**inputs[CONFIG], OUTPUT: ROOT_DIR, COMMIT: release["gitCommit"]},
             "Unexpected Airflow config change")
     require(set(rendered[EXECUTOR]) == {TEMPLATE} and
             yaml.safe_load(rendered[EXECUTOR][TEMPLATE]) == expected,
@@ -98,15 +105,15 @@ def check_snapshot(inputs):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Usage: python verify.py <two-configmaps.yaml>")
+    if len(sys.argv) != 3 or sys.argv[2] != "--compare-cutover":
+        sys.exit("Usage: python verify.py <11-3-two-configmaps.yaml> --compare-cutover")
     try:
         documents = list(yaml.safe_load_all(Path(sys.argv[1]).read_bytes()))
         require(len(documents) == 2, "Expected two documents")
         inputs = config_maps(documents)
         check_snapshot(inputs)
-        verify(inputs)
+        verify(inputs, migrate_root=True)
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
             yaml.YAMLError, subprocess.SubprocessError):
         sys.exit("Blocked: check local snapshot, release and Kustomize inputs.")
-    print("Offline ML release verified against 11-3 inputs")
+    print("Offline 11-3 comparison only: output root changes. Check old runs and inputs before cutover.")

@@ -58,7 +58,8 @@ class Alignment(unittest.TestCase):
         pair(release)
         self.assertEqual(release, self.dev[RELEASE])
         config = self.maps[CONFIG]
-        self.assertTrue(config[OUTPUT] and config == {**self.dev[CONFIG], OUTPUT: config[OUTPUT]})
+        self.assertEqual(config[OUTPUT], "/opt/airflow/shared/retraining")
+        self.assertTrue(config == self.dev[CONFIG], "Unexpected Airflow runtime configuration")
         self.assertEqual(config[COMMIT], release["gitCommit"])
         worker = yaml.safe_load(self.maps[EXECUTOR][TEMPLATE])
         base = worker["spec"]["containers"][0]
@@ -71,6 +72,50 @@ class Alignment(unittest.TestCase):
         self.assertTrue(worker == other, "Unexpected executor drift")
         self.assertEqual(base["resources"]["limits"]["memory"], "10Gi")
         self.assertEqual(base["resources"]["requests"]["memory"], "7Gi")
+
+    def test_runtime_ownership(self):
+        sys.path.insert(0, str(ENCORE / "infra/srcs/kubernetes/ci-cd/argocd"))
+        from airflow_policy import RUNTIME_FIELDS
+        external = RUNTIME_FIELDS["airflow-training"] | {"ML_REQUIRE_CUTOFF_MANIFESTS"}
+        for name in (CONFIG, CONTROL):
+            self.assertFalse(external.intersection(self.maps[name]))
+        controller = deployment(self.app)
+        worker = yaml.safe_load(self.maps[EXECUTOR][TEMPLATE])["spec"]
+        for spec in (controller, worker):
+            shared, = [v for v in spec["volumes"] if v["name"] == "shared"]
+            self.assertEqual(shared["persistentVolumeClaim"]["claimName"], "airflow-shared")
+            for c in spec.get("initContainers", []) + spec["containers"]:
+                refs = [e["configMapRef"]["name"] for e in c["envFrom"] if "configMapRef" in e]
+                self.assertEqual([r for r in refs if r in (CONFIG, "airflow-training")],
+                                 [CONFIG, "airflow-training"])
+                self.assertFalse((external | {OUTPUT}).intersection(e["name"] for e in c.get("env", [])))
+                mount, = [v for v in c["volumeMounts"] if v["name"] == "shared"]
+                self.assertEqual(mount["mountPath"], "/opt/airflow/shared")
+        daily = yaml.safe_load(self.task["daily-task.yaml"])["spec"]["containers"][0]
+        refs = {e["name"]: e["valueFrom"]["configMapKeyRef"] for e in daily["env"]
+                if e["name"].startswith("REPLAY_") and "configMapKeyRef" in e.get("valueFrom", {})}
+        for key in ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS"):
+            self.assertEqual(refs[key], {"name": "airflow-training", "key": key})
+
+    def test_replay_fields(self):
+        sys.path.insert(0, str(ENCORE))
+        from mlops.replay_clock import ReplaySchedule
+        from check_runtime import validate
+        data = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-10-01T00:00:00Z",
+                    REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
+        self.assertEqual(validate(data, ReplaySchedule).run, "fixture-1")
+        for key, value in (("REPLAY_RUN_ID", ""), ("REPLAY_FIRST_CUTOFF_UTC", "2019-10-01"),
+                           ("REPLAY_INTERVAL_HOURS", "5"), ("ML_REQUIRE_CUTOFF_MANIFESTS", "0"),
+                           ("MLFLOW_EXPERIMENT_ID", ""), (OUTPUT, "/tmp"), (COMMIT, "old")):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate({**data, key: value}, ReplaySchedule)
+        for path, sha in (("ML_RECOMMENDATION_INPUT_MANIFEST", "ML_RECOMMENDATION_INPUT_SHA256"),
+                          ("ML_CONVERSION_RUN_SPEC", "ML_CONVERSION_SPEC_SHA256")):
+            for invalid in ({path: "fixture"}, {sha: "a"*64}, {path: "", sha: ""},
+                            {path: "fixture", sha: "bad"}):
+                with self.assertRaises(ValueError):
+                    validate({**data, **invalid}, ReplaySchedule)
+            validate({**data, path: "fixture", sha: "a"*64}, ReplaySchedule)
 
     def test_daily_route(self):
         pod = deployment(self.app)

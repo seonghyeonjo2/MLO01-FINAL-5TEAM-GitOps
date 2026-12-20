@@ -10,7 +10,7 @@ data:
   AIRFLOW__LOGGING__BASE_LOG_FOLDER: /opt/airflow/shared/logs
   MLO_TRAINING_WORKER: ml.retraining.recommendation_worker:create_worker
   ML_RECOMMENDATION_INPUT_FACTORY: ml.retraining.service_validation:create_recommendation_inputs
-  ML_RETRAINING_OUTPUT_ROOT: /opt/airflow/shared/retraining/retries/rehearsal-ml-20261210-correction-20261209
+  ML_RETRAINING_OUTPUT_ROOT: /opt/airflow/shared/retraining
   ML_TRAINING_GIT_COMMIT: ""  # Filled by Kustomize from airflow-worker-release.
 ---
 apiVersion: v1
