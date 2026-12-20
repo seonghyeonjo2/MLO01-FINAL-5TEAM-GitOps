@@ -2,7 +2,7 @@
 
 대상은 replay_automation의 close_day 파드다. trigger_training과 재학습은 기존 학습
 템플릿을 사용한다. 실제 Spark 일 배치 Job은 day-close-template에 남는다.
-이 디렉터리의 도구는 클러스터 조회, Job 생성, Git 쓰기나 이미지 게시를 수행하지 않는다.
+[최초 등록 도구](../scripts/airflow-task/seed.py)는 클러스터 조회, Job 생성, Git 쓰기나 이미지 게시를 수행하지 않는다.
 seed.py는 로컬에 새 kustomization.yaml 파일 하나를 쓴다.
 
 ## 11-15 최초 등록 후보
@@ -24,7 +24,7 @@ seed.py는 로컬에 새 kustomization.yaml 파일 하나를 쓴다.
 2. 저장소 루트에서 Python 3, PyYAML, kubectl을 사용한다.
 
    ```text
-   python -B migration/airflow-task/seed.py <candidate.json 경로> --commit <40자리 dev SHA>
+   python -B scripts/airflow-task/seed.py <candidate.json 경로> --commit <40자리 dev SHA>
    kubectl kustomize apps/airflow-task-release
    ```
 
@@ -49,8 +49,8 @@ seed.py는 로컬에 새 kustomization.yaml 파일 하나를 쓴다.
 ## 오프라인 검사
 
 ```text
-python -B migration/airflow-task/test_task.py <엔코아 infra;#338 로컬 경로> -v
-python -B migration/airflow-ml/test_release.py
+python -B validation/airflow-task/test_task.py <엔코아 infra;#338 로컬 경로> -v
+python -B validation/airflow-ml/test_release.py
 ```
 
 시험용 후보는 임시 폴더에서만 사용한다. 앱 경로, 초기 설정 거절, 이미지 교체와 복원,

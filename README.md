@@ -1,6 +1,14 @@
 # MLO01-FINAL-5TEAM-GitOps
 MLO01 FINAL 5TEAM의 Kubernetes 배포 전용 GitOps 저장소입니다. Jenkins CI에서 검증한 컨테이너 이미지 버전과 Kubernetes 매니페스트를 관리하고 Argo CD를 통해 배포합니다.
 
+## 디렉터리 구성
+
+- `apps/`에는 Argo CD가 읽는 서비스별 배포 원본을 둔다. Airflow의 ML 교체 설정은 [앱 내부 컴포넌트](apps/airflow/components/airflow-ml/kustomization.yaml)로 관리한다.
+- [소유권 목록](migration/ownership/sources.yaml)은 엔코아 Jenkins CI와 CD가 직접 읽는 고정 경로다. 설정 검토 잡은 `apps/`와 `migration/`만 가져온다.
+- `validation/`에는 로컬 검사 코드와 비교용 기준 데이터를 둔다. 검증 코드는 앱 렌더링에 필요하지 않다.
+- `scripts/airflow-task/`에는 최초 등록 도구와 입력 템플릿을 둔다. 이미 등록된 이미지에는 실행하지 않는다.
+- [Airflow 태스크 최초 등록](docs/airflow-task.md)과 [재생기·일 배치 템플릿](docs/job-templates.md)의 절차는 `docs/`에서 관리한다.
+
 ## 배포 원본 및 ConfigMap 소유 범위
 
 전환 후 main의 apps가 배포 설정 원본이다. migration/ownership/sources.yaml에서 앱 경로와
@@ -11,8 +19,8 @@ externalConfigMaps는 Kubernetes, Airflow, 파이프라인 및 기존 코드 마
 저장소 루트에서 PyYAML, kubectl과 엔코아 로컬 체크아웃으로 다음을 실행한다.
 
 ~~~text
-python -B migration/ownership/verify.py <엔코아_저장소_경로>
-python -B migration/ownership/test_sources.py <엔코아_저장소_경로>
+python -B validation/ownership/verify.py <엔코아_저장소_경로>
+python -B validation/ownership/test_sources.py <엔코아_저장소_경로>
 ~~~
 
 검사는 kubectl kustomize로만 렌더링한다. 앱 간 중복, 잘못된 원본, 누락·미등록 ConfigMap 참조를 차단한다.
@@ -56,5 +64,5 @@ nov-full-20261212-run은 기존 실행 설정의 참조다. 현재 재생 여부
 로컬 검사는 아래 명령으로 실행한다. 실제 실행 상태와 코드 마운트 내용은 확인하지 않는다.
 
 ~~~text
-python -B migration/streams/test_streams.py <엔코아_저장소_경로>
+python -B validation/streams/test_streams.py <엔코아_저장소_경로>
 ~~~

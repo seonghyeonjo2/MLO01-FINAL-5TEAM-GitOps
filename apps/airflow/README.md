@@ -20,7 +20,7 @@ training-worker-283.yaml이다. 일부 파일만으로 ConfigMap을 다시 만�
 
 ## 학습 이미지 교체 사전 검사
 
-앱의 kustomization.yaml이 [교체 컴포넌트](../../migration/airflow-ml/kustomization.yaml)를
+앱의 kustomization.yaml이 [교체 컴포넌트](components/airflow-ml/kustomization.yaml)를
 불러온다. 저장소 전체를 체크아웃하고 worker-release.yaml의 image와 gitCommit을 함께 갱신한다.
 worker-config.yaml 단독 적용은 금지한다. 교체 전용 자리표시자가 들어 있다.
 학습 이미지 태그의 전체 SHA와 gitCommit이 일치해야 하며 sha256 digest도 필수다.
@@ -29,9 +29,9 @@ worker-config.yaml 단독 적용은 금지한다. 교체 전용 자리표시자�
 저장소 루트에서 Python 3, PyYAML, kubectl 내장 Kustomize로 검사한다.
 
 ```text
-python -B migration/airflow-ml/test_release.py
+python -B validation/airflow-ml/test_release.py
 kubectl kustomize apps/airflow
-python -B migration/airflow-ml/verify.py <기준-ConfigMap-두개.yaml> --compare-cutover
+python -B validation/airflow-ml/verify.py <기준-ConfigMap-두개.yaml> --compare-cutover
 ```
 
 첫 명령은 실제 앱 복사본에서 가상 버전 교체와 복원 및 잘못된 입력을 시험한다.
@@ -52,7 +52,7 @@ Airflow는 Recreate로 교체되며 초기화 컨테이너에서 DB 마이그레
 스케줄러의 executor 볼륨은 기존 학습용 pod_template_file.yaml과 별도 앱
 airflow-task-release의 daily-task.yaml을 서로 다른 파일로 투영한다. 일 배치용 파일은
 초기 이관을 위해 선택 사항이다. 이 파일이 준비될 때까지 일 배치 DAG를 전환하지 않는다.
-[최초 이미지 등록과 교체 순서](../../migration/airflow-task/README.md)를 따른다.
+[최초 이미지 등록과 교체 순서](../../docs/airflow-task.md)를 따른다.
 
 ## 11-16-4 배포 전 대조
 
@@ -95,7 +95,7 @@ GitOps에서 관리하지 않는 airflow-dag와 airflow-training은 앱 동기�
 DAG를 실행하지 않는다. 외부 ConfigMap 실물, 학습 파드 기동, 운영 동기화는 검사 범위 밖이다.
 
 ~~~text
-python -B migration/airflow-ml/test_alignment.py <엔코아_저장소_경로>
+python -B validation/airflow-ml/test_alignment.py <엔코아_저장소_경로>
 ~~~
 
 
@@ -126,5 +126,5 @@ GitOps의 일반 실행 기준은 airflow-shared PVC의 /opt/airflow/shared/retr
 운영 환경변수는 확인하지 않는다. 이 검사는 Jenkins 또는 Argo CD가 자동으로 실행하지 않는다.
 
 ~~~text
-python -B migration/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json
+python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json
 ~~~
