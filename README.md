@@ -44,3 +44,17 @@ config-review에서 서비스별 설정 변경을 검토한다. 매 단계 해�
 2026-12-20 확인한 #258 전용 이미지 digest를 최초 이관 기준으로 고정했다. 태그의 13c31b88f54f는 수정 소스의 해시 앞자리이며 Jenkins 성공 커밋이 아니다. 기존 코드 ConfigMap을 마운트하지 않는다. 토큰과 Kafka 그룹은 유지한다.
 
 이후에는 전용 conversion-worker-sha-<7자리>@sha256:<digest> 후보만 사용한다. API의 이미지 교체와 분리한다. 단일 Recreate와 종료 유예 90초를 유지한다. 기존 워커가 drain 준비 및 처리 완료를 증명하지 못하면 자동 교체를 보류한다. 첫 전환 전 재할당 후 소비 재개와 미처리 요청, 커밋 위치를 확인한다.
+
+## Redis 소비 및 Delta 적재 이관
+
+2026-12-20 17:56 KST에 저장한 관측값과 초기 이관본을 대조했다. Redis 컨슈머 3개와 복구 감시 워커 1개의 data06 digest는 1712f3a3f306, Delta 드라이버 1개의 spark-stream digest는 d1ac1ad15932로 시작한다. Delta 실행기는 드라이버의 DELTA_IMAGE를 참조한다. 실행기 자체의 실행 기록은 이 대조에 포함하지 않았다.
+
+기존 이미지의 코드를 그대로 신뢰할 근거가 부족해 redis_kafka.py 및 Delta의 refined.py, delta_memory.py, feature_history.py 마운트를 유지한다. Redis 복구 도구와 Prometheus 보조 이미지도 유지한다. 마운트 파일과 CI 소스가 다르면 교체를 중지한다. 변경이 필요한 경우 검증된 내장 코드와 복구 경로를 확보한 뒤 별도 전환한다.
+
+nov-full-20261212-run은 기존 실행 설정의 참조다. 현재 재생 여부나 새 시험 ID로 해석하지 않는다. 실행 ID와 토픽, 그룹별 오프셋, delta-storage의 체크포인트 경로와 delta-state PVC는 이미지 교체로 바꾸지 않는다. live-redis-consumer는 별도 대상이다.
+
+로컬 검사는 아래 명령으로 실행한다. 실제 실행 상태와 코드 마운트 내용은 확인하지 않는다.
+
+~~~text
+python -B migration/streams/test_streams.py <엔코아_저장소_경로>
+~~~
