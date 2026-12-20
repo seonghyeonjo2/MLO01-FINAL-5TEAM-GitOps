@@ -44,7 +44,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-9106907@sha256:3d0b0a160eac5145deed376e777a7bebf2a67856d6268f5e416b112c2ca59356
+          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -79,7 +79,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:web-sha-9106907@sha256:3d0b0a160eac5145deed376e777a7bebf2a67856d6268f5e416b112c2ca59356
+          image: seonghyeonjo2/final-project:web-sha-94cecde@sha256:d2d5ee747c7a3c7b83bf8133cb4104cdf7a45614720ea90302386509023ad388
           ports:
             - name: gunicorn
               containerPort: 8000
@@ -87,6 +87,9 @@ spec:
             - secretRef:
                 name: frontend-env
           env:
+            - name: REC_HOME_EXPLORATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
             - name: RECOMMENDATION_API_HOST
               valueFrom:
                 configMapKeyRef: {name: frontend-runtime, key: RECOMMENDATION_API_HOST}

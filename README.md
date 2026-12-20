@@ -18,3 +18,23 @@ python -B migration/ownership/test_sources.py <엔코아_저장소_경로>
 검사는 kubectl kustomize로만 렌더링한다. 앱 간 중복, 잘못된 원본, 누락·미등록 ConfigMap 참조를 차단한다.
 최초 airflow-task-release 승인 이미지가 없으면 기본 검사는 실패한다. --allow-unseeded는 현황 파악 전용이다.
 시험은 임시 복사본에만 가상 이미지로 초기화한다. 설정 변경만으로 Jenkins 이미지 게시를 요청하지 않는다.
+
+## 프론트와 추천 API 설정
+
+상시 설정은 frontend-runtime의 SCREEN_BEHAVIOR_SCOPE=live와 두 runtime ConfigMap의
+REC_HOME_EXPLORATION_ENABLED=0이다. 웹 이미지 교체 시 Django와 copy-static은 같은 digest를 사용한다.
+backend-runtime의 REC_FALLBACK_LIVE_RUN_ID는 실시간 인기 목록 게시자 ID다. 시험 RUN_ID와 구분한다.
+
+#258 재생 연동 시험 중에는 상시 설정으로 동기화하지 않는다. 승인된 시험에서만 다음 순서로
+config-review에서 서비스별 설정 변경을 검토한다. 매 단계 해당 앱의 동기화와 모든 파드의 준비를 확인한다.
+
+| 단계 | 화면 모드 | Django 탐색 | FastAPI 탐색 |
+|---|---|---|---|
+| 상시 | live | 0 | 0 |
+| 화면 준비 | auto | 1 | 0 |
+| 동일 재생 ID 확인 후 시험 | auto | 1 | 1 |
+| API 원복 | auto | 1 | 0 |
+| 화면 원복 | live | 0 | 0 |
+
+최초 GitOps 전환에는 Deployment의 환경변수 참조 변경이 포함된다. 기존 설정값만 변경할 수 있는
+설정 검토 잡과 구분해서 전환한다. 시험 종료와 원복 확인 후 상시 설정을 적용한다.

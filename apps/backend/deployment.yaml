@@ -56,8 +56,12 @@ spec:
             - secretRef:
                 name: backend-env
           env:
+            - name: REC_HOME_EXPLORATION_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
             - name: REC_FALLBACK_LIVE_RUN_ID
-              value: "nov-full-20261212"
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: REC_FALLBACK_LIVE_RUN_ID, optional: true}
             - name: CONVERSION_BUNDLE_BUCKET
               valueFrom:
                 configMapKeyRef: {name: backend-runtime, key: CONVERSION_BUNDLE_BUCKET}
