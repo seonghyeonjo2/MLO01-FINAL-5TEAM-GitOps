@@ -6,7 +6,7 @@ import subprocess
 
 import yaml
 
-from verify import (APP, HERE, COMMIT, CONFIG, EXECUTOR, TEMPLATE, RELEASE,
+from verify import (APP, COMMIT, CONFIG, EXECUTOR, TEMPLATE, RELEASE,
                     check_snapshot, verify)
 
 
@@ -27,9 +27,6 @@ class ReleaseTest(unittest.TestCase):
         root = Path(tmp.name)
         self.app = root / "apps/airflow"
         shutil.copytree(APP, self.app)
-        component = root / "migration/airflow-ml"
-        component.mkdir(parents=True)
-        shutil.copyfile(HERE / "kustomization.yaml", component / "kustomization.yaml")
         self.path = self.app / "worker-release.yaml"
 
     def release(self, commit, image_commit, digest):

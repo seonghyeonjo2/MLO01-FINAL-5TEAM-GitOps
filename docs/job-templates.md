@@ -10,9 +10,9 @@ image 리터럴에서만 한다. 실행 ID, 날짜, 완료 파일, 오프셋과 
 Python 3, PyYAML, kubectl을 사용한다. 마지막 명령은 신뢰하는 엔코아 로컬 체크아웃을 지정한다.
 
 ```text
-python -B migration/job-templates/verify.py
-python -B migration/job-templates/verify.py --inputs <공개설정.yaml> --run-id <승인된-실행-ID>
-python -B migration/job-templates/test_templates.py <엔코아-저장소-경로> -v
+python -B validation/job-templates/verify.py
+python -B validation/job-templates/verify.py --inputs <공개설정.yaml> --run-id <승인된-실행-ID>
+python -B validation/job-templates/test_templates.py <엔코아-저장소-경로> -v
 ```
 
 두 번째 명령은 ConfigMap 이름별 data 사전만 입력받는다. pipeline-config의
@@ -56,7 +56,7 @@ wait-for-processing과 interest를 포함한 다섯 단계를 구성한다.
 실제 클러스터나 SSH 서버에는 접속하지 않는다. --evidence를 생략하면 외부 리소스는 미확인이다.
 
 ~~~text
-python -B migration/job-templates/verify.py --inputs <공개설정.yaml> --run-id <승인된-실행-ID> --evidence <로컬-목록.yaml>
+python -B validation/job-templates/verify.py --inputs <공개설정.yaml> --run-id <승인된-실행-ID> --evidence <로컬-목록.yaml>
 ~~~
 
 | 로컬 목록 항목 | 확인할 내용 |

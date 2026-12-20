@@ -1,1 +1,3 @@
 apps/**/*.yaml text eol=lf
+apps/**/*.yaml.txt text eol=lf
+apps/airflow/dags/*.py text eol=lf

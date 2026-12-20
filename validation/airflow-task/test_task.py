@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import yaml
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/airflow-task"))
 from seed import APP, POD, seed
 
 NAME = "airflow-task-release"
