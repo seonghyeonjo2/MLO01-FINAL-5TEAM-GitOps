@@ -45,3 +45,10 @@ Secret이나 전체 클러스터 덤프를 넣지 않는다. 키 목록과 값�
 
 Airflow는 Recreate로 교체되며 초기화 컨테이너에서 DB 마이그레이션을 수행한다.
 실행 중인 배치와 재학습을 확인하기 전에는 동기화하지 않는다.
+
+## 일 배치 제어 태스크
+
+스케줄러의 executor 볼륨은 기존 학습용 pod_template_file.yaml과 별도 앱
+airflow-task-release의 daily-task.yaml을 서로 다른 파일로 투영한다. 일 배치용 파일은
+초기 이관을 위해 선택 사항이다. 이 파일이 준비될 때까지 일 배치 DAG를 전환하지 않는다.
+[최초 이미지 등록과 교체 순서](../../migration/airflow-task/README.md)를 따른다.

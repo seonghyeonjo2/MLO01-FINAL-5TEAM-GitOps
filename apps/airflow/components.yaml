@@ -146,7 +146,17 @@ spec:
         - name: dags
           configMap: {name: airflow-dag}
         - name: executor
-          configMap: {name: airflow-executor}
+          projected:
+            sources:
+              - configMap:
+                  name: airflow-executor
+                  items:
+                    - {key: pod_template_file.yaml, path: pod_template_file.yaml}
+              - configMap:
+                  name: airflow-task-release
+                  optional: true
+                  items:
+                    - {key: daily-task.yaml, path: daily-task.yaml}
         - name: shared
           persistentVolumeClaim: {claimName: airflow-shared}
         - name: login-source
