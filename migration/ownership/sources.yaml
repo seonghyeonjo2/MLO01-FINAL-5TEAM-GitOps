@@ -1,0 +1,37 @@
+# Keys are Argo CD Application names. Paths are relative to the GitOps root.
+applications:
+  frontend: apps/frontend
+  backend: apps/backend
+  cart-worker: apps/cart-worker
+  conversion-request-worker: apps/conversion-request-worker
+  cloudflared: apps/cloudflared
+  airflow: apps/airflow
+  airflow-task-release: apps/airflow-task-release
+  mlflow: apps/mlflow
+  redis-consumer: apps/redis-consumer
+  spark-nov-full: apps/spark
+  delta: apps/delta
+  feedback-bronze-1216: apps/feedback
+  replay: apps/replay
+  day-close: apps/day-close
+
+# Generated names are compared before the Kustomize hash suffix.
+configMaps:
+  frontend: [frontend-runtime, frontend-envoy, frontend-nginx]
+  backend: [backend-runtime, rec-ranking-selection-4afea8b648fa]
+  cloudflared: [cloudflared-envoy]
+  airflow: [airflow-control-config, airflow-config, airflow-executor, airflow-worker-release]
+  airflow-task-release: [airflow-task-release]
+  replay: [replay-template]
+  day-close: [day-close-template]
+
+externalConfigMaps:
+  kubernetes: [kube-root-ca.crt]
+  airflow: [airflow-dag, airflow-training]
+  pipeline: [pipeline-config, redis-consumer-run, nov-full-20261212-run, delta-storage, spark-streaming-resources]
+  runtimeMounts:
+    - screen-live-clock-0756393dad8d
+    - conversion-worker-code-a202b7cb4f83
+    - nov-full-redis-writes-e8a80e59a2
+    - redis-saved-restart-211-3c0737ca8f39
+    - nov-full-delta-event-prune-4baecc647ec9
