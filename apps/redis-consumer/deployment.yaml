@@ -1,0 +1,120 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-consumer
+spec:
+  replicas: 3
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: redis-consumer
+  template:
+    metadata:
+      labels:
+        app: redis-consumer
+    spec:
+      imagePullSecrets:
+      - name: team5-dockerhub
+      containers:
+      - name: redis-consumer
+        image: seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
+        command:
+        - python3
+        - -u
+        - /opt/data06/stream.py
+        args:
+        - --stage
+        - redis
+        - --continuous
+        - --redis-direct
+        - --redis-direct-offsets
+        - kafka
+        - --kafka
+        - $(KAFKA_BOOTSTRAP_SERVERS)
+        - --run-id
+        - $(RUN_ID)
+        - --topic
+        - $(ACTION_TOPIC)
+        - --refined-topic
+        - $(REFINED_TOPIC)
+        env:
+        - name: KAFKA_BOOTSTRAP_SERVERS
+          value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+        - name: RUN_ID
+          valueFrom:
+            configMapKeyRef:
+              key: RUN_ID
+              name: nov-full-20261212-run
+        - name: ACTION_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: ACTION_TOPIC
+              name: nov-full-20261212-run
+        - name: REFINED_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              key: REFINED_TOPIC
+              name: nov-full-20261212-run
+        - name: DATA06_REPLAY_SPEED
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_REPLAY_SPEED
+              name: nov-full-20261212-run
+        - name: DATA06_DECISION_ID_RETENTION_SECONDS
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_DECISION_ID_RETENTION_SECONDS
+              name: nov-full-20261212-run
+        - name: DATA06_STARTING_OFFSETS_JSON
+          valueFrom:
+            configMapKeyRef:
+              key: DATA06_STARTING_OFFSETS_JSON
+              name: nov-full-20261212-run
+        - name: DATA06_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: frontend-env
+              key: REDIS_URL
+        - name: DATA06_INTEREST_STORAGE_FORMAT
+          value: compressed
+        - name: DATA06_USER_STATE_STORAGE_FORMAT
+          value: compressed
+        volumeMounts:
+        - name: state
+          mountPath: /state
+        - name: redis-users
+          mountPath: /opt/data06/redis_kafka.py
+          subPath: redis_kafka.py
+          readOnly: true
+        - name: metrics-library
+          mountPath: /opt/data06/prometheus_client
+          subPath: prometheus_client
+          readOnly: true
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: 9110
+          periodSeconds: 5
+          timeoutSeconds: 2
+        envFrom:
+        - configMapRef:
+            name: redis-consumer-run
+      volumes:
+      - name: state
+        emptyDir: {}
+      - name: redis-users
+        configMap:
+          name: nov-full-redis-writes-e8a80e59a2
+      - name: metrics-library
+        emptyDir: {}
+      initContainers:
+      - name: provide-prometheus-client
+        image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+        command:
+        - python3
+        - -c
+        - import shutil, prometheus_client; from pathlib import Path; shutil.copytree(Path(prometheus_client.__file__).parent, "/shared/prometheus_client", dirs_exist_ok=True)
+        volumeMounts:
+        - name: metrics-library
+          mountPath: /shared

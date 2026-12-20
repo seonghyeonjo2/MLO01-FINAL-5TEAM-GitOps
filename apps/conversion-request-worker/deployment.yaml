@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: conversion-request-worker
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: conversion-request-worker
+  template:
+    metadata:
+      labels:
+        app: conversion-request-worker
+    spec:
+      terminationGracePeriodSeconds: 90
+      automountServiceAccountToken: false
+      imagePullSecrets:
+      - name: team5-dockerhub
+      containers:
+      - name: worker
+        image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+        imagePullPolicy: IfNotPresent
+        command:
+        - python
+        - -u
+        - /app/conversion_request_worker.py
+        args:
+        - --metrics-host
+        - 0.0.0.0
+        env:
+        - name: KAFKA_BOOTSTRAP_SERVERS
+          value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+        - name: CONVERSION_API_URL
+          value: http://backend/internal/conversion-predictions
+        - name: CONVERSION_WORKER_TOPIC
+          value: rec_conversion_request
+        - name: CONVERSION_WORKER_FAILED_TOPIC
+          value: rec_conversion_request_failed
+        - name: CONVERSION_WORKER_GROUP_ID
+          value: rec_conversion_request
+        ports:
+        - name: metrics
+          containerPort: 9108
+        readinessProbe:
+          httpGet:
+            path: /metrics
+            port: metrics
+          periodSeconds: 5
+        resources:
+          requests:
+            cpu: 100m
+            memory: 128Mi
+        volumeMounts:
+        - name: recommendation-token
+          mountPath: /run/secrets
+          readOnly: true
+        - name: conversion-worker-code
+          mountPath: /app/conversion_request_worker.py
+          subPath: conversion_request_worker.py
+          readOnly: true
+      volumes:
+      - name: recommendation-token
+        secret:
+          secretName: recommendation-token
+          items:
+          - key: recommendation_token
+            path: recommendation_token
+      - name: conversion-worker-code
+        configMap:
+          name: conversion-worker-code-a202b7cb4f83
