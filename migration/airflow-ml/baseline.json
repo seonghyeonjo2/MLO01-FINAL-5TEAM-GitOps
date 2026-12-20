@@ -1,0 +1,16 @@
+{
+  "airflow-config": {
+    "AIRFLOW__CORE__DAGS_FOLDER": "3b93e31903ab",
+    "AIRFLOW__CORE__DAG_IGNORE_FILE_SYNTAX": "53b058f86e7b",
+    "AIRFLOW__CORE__EXECUTION_API_SERVER_URL": "83ca22dd2d88",
+    "AIRFLOW__CORE__LOAD_EXAMPLES": "076de6e730df",
+    "AIRFLOW__LOGGING__BASE_LOG_FOLDER": "b9af3c11f521",
+    "MLO_TRAINING_WORKER": "3565b5deccc6",
+    "ML_RECOMMENDATION_INPUT_FACTORY": "1ac3332fba0f",
+    "ML_RETRAINING_OUTPUT_ROOT": "f237dc20e8b0",
+    "ML_TRAINING_GIT_COMMIT": "9ff2413b8d07"
+  },
+  "airflow-executor": {
+    "pod_template_file.yaml": "94adf1236f28"
+  }
+}

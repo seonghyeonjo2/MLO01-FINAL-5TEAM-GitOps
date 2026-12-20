@@ -1,0 +1,110 @@
+"""Offline check of a proposed Airflow release. No Kubernetes API calls."""
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+import yaml
+
+
+HERE = Path(__file__).resolve().parent
+APP = HERE.parents[1] / "apps" / "airflow"
+CONFIG = "airflow-config"
+EXECUTOR = "airflow-executor"
+TEMPLATE = "pod_template_file.yaml"
+COMMIT = "ML_TRAINING_GIT_COMMIT"
+RELEASE = "airflow-worker-release"
+IMAGE = re.compile(r"seonghyeonjo2/final-project:ml-train-sha-([0-9a-f]{40})@sha256:[0-9a-f]{64}")
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def config_maps(docs):
+    maps = {}
+    for doc in docs:
+        if doc["kind"] != "ConfigMap":
+            continue
+        meta = doc["metadata"]
+        name = meta["name"]
+        require(name not in maps and meta.get("namespace", "default") == "default",
+                "Unexpected namespace or duplicate ConfigMap")
+        require(not doc.get("binaryData") and not doc.get("immutable"), "Unsupported ConfigMap")
+        maps[name] = doc["data"]
+    return maps
+
+
+def pair(release):
+    match = IMAGE.fullmatch(release["image"])
+    require(match and match[1] == release["gitCommit"], "Invalid image, digest or commit")
+
+
+def update(pod, release):
+    spec = pod["spec"]
+    base = spec["containers"][0]
+    require(pod["kind"] == "Pod" and base["name"] == "base"
+            and sum(c["name"] == "base" for c in spec["containers"]) == 1,
+            "Expected a single base container in first position")
+    entries = [e for e in base["env"] if e["name"] == COMMIT]
+    require(len(entries) == 1 and set(entries[0]) == {"name", "value"}, "Invalid commit env")
+    base["image"] = release["image"]
+    entries[0]["value"] = release["gitCommit"]
+
+
+def verify(inputs, app=APP):
+    require(set(inputs) == {CONFIG, EXECUTOR} and set(inputs[EXECUTOR]) == {TEMPLATE},
+            "Expected only airflow-config and airflow-executor")
+    require(inputs[CONFIG].get("ML_RETRAINING_OUTPUT_ROOT") and COMMIT in inputs[CONFIG],
+            "Missing training output root or commit")
+    release = yaml.safe_load((app / "worker-release.yaml").read_bytes())["data"]
+    pair(release)
+    expected = yaml.safe_load(inputs[EXECUTOR][TEMPLATE])
+    update(expected, release)
+    with tempfile.TemporaryDirectory() as tmp:
+        work = Path(tmp)
+        base = work / "base"
+        base.mkdir()
+        for name in ("components.yaml", "worker-release.yaml", "scheduler-rbac.yaml", "kustomization.yaml"):
+            shutil.copyfile(app / name, base / name)
+        (work / "ml").mkdir()
+        shutil.copyfile(HERE / "kustomization.yaml", work / "ml/kustomization.yaml")
+        docs = [{"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": name},
+                 "data": data} for name, data in inputs.items()]
+        (work / "inputs.yaml").write_bytes(yaml.safe_dump_all(docs).encode())
+        (work / "kustomization.yaml").write_bytes(
+            b"resources: [base, inputs.yaml]\ncomponents: [ml]\n")
+        proc = subprocess.run(["kubectl", "kustomize", str(work)], capture_output=True, check=True)
+        rendered = config_maps(yaml.safe_load_all(proc.stdout))
+    require(set(rendered) == {CONFIG, EXECUTOR, RELEASE, "airflow-control-config"},
+            "Unexpected ConfigMap ownership")
+    require(rendered[RELEASE] == release and rendered[CONFIG] == {**inputs[CONFIG], COMMIT: release["gitCommit"]},
+            "Unexpected Airflow config change")
+    require(yaml.safe_load(rendered[EXECUTOR][TEMPLATE]) == expected, "Unexpected worker template change")
+
+
+def check_snapshot(inputs):
+    # Historical 11-3 fingerprints detect drift only, they do not authorize deployment.
+    observed = {name: {k: hashlib.sha256(json.dumps(v, sort_keys=True).encode()).hexdigest()[:12]
+                       for k, v in data.items()} for name, data in inputs.items()}
+    require(observed == json.loads((HERE / "baseline.json").read_bytes()), "11-3 snapshot mismatch")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("Usage: python verify.py <two-configmaps.yaml>")
+    try:
+        documents = list(yaml.safe_load_all(Path(sys.argv[1]).read_bytes()))
+        require(len(documents) == 2, "Expected two documents")
+        inputs = config_maps(documents)
+        check_snapshot(inputs)
+        verify(inputs)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError,
+            yaml.YAMLError, subprocess.SubprocessError):
+        sys.exit("Blocked: check local snapshot, release and Kustomize inputs.")
+    print("Offline ML release verified against 11-3 inputs")
