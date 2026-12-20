@@ -26,6 +26,18 @@ class TaskRelease(unittest.TestCase):
         self.old = receipt("airflow-task", sha="a"*40)
         self.new = receipt("airflow-task", sha="b"*40)
 
+    def test_registered_task(self):
+        cm, = render(APP)
+        self.assertEqual((cm["kind"], cm["metadata"]["name"]), ("ConfigMap", NAME))
+        data = cm["data"]
+        image = data["image"]
+        self.assertRegex(image, r"^seonghyeonjo2/final-project:airflow-task-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}$")
+        pod = yaml.safe_load(data["daily-task.yaml"])
+        original = (CI.parent / "airflow/task/pod-template.yaml").read_text(encoding="utf8")
+        self.assertEqual(pod, yaml.safe_load(original.replace("__TASK_IMAGE__", image)))
+        base, = [c for c in pod["spec"]["containers"] if c["name"] == "base"]
+        self.assertEqual(base["image"], image)
+
     def test_seed_guards(self):
         with self.assertRaises(ValueError):
             seed(self.old, self.new["commit"], self.app)

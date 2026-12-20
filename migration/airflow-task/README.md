@@ -5,7 +5,18 @@
 이 디렉터리의 도구는 클러스터 조회, Job 생성, Git 쓰기나 이미지 게시를 수행하지 않는다.
 seed.py는 로컬에 새 kustomization.yaml 파일 하나를 쓴다.
 
-## 최초 설정
+## 11-15 최초 등록 후보
+
+- 원본 dev 커밋은 94cecdeb66cdd46999cf3f533b1cf46d5880d26e이다. PR #348에 일 배치 제어 이미지 구성이 포함됐다.
+- Docker Hub 태그 조회로 확인한 OCI 인덱스와 linux/amd64 이미지의 org.opencontainers.image.revision 라벨을 대조했다.
+- 최초 로컬 후보는 seonghyeonjo2/final-project:airflow-task-sha-94cecde@sha256:56ddd4792a9c458adfa3c95be67962b270863dc10aecd2e8fff56b4bd007395b 이다.
+- 이 값은 레지스트리에서 확인해 템플릿에 반영했다. Jenkins 성공 증빙이나 배포 승인을 대신하지 않는다.
+  main 반영 전 같은 빌드의 candidate.json, ci-success.json, airflow-task-release.json을 대조한다.
+  후보 images.airflow-task의 targets는 [airflow-task-release]여야 한다. 성공 기록의
+  services.airflow-task-release에서 build, commit, image, digest를 확인하고 일 배치 템플릿도 비교한다.
+  기존 등록 파일이 있으면 seed.py를 다시 실행하지 않는다.
+
+## 빈 저장소 최초 설정
 
 1. 승인된 Jenkins 빌드에서 candidate.json과 원본 dev 커밋 전체 SHA를 확인한다.
    airflow-task가 포함된 후보와 게시된 digest를 대조한다. 스크립트는 승인이나
