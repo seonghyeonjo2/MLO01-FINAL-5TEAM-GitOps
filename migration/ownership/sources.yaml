@@ -31,7 +31,6 @@ externalConfigMaps:
   pipeline: [pipeline-config, redis-consumer-run, nov-full-20261212-run, delta-storage, spark-streaming-resources]
   runtimeMounts:
     - screen-live-clock-0756393dad8d
-    - conversion-worker-code-a202b7cb4f83
     - nov-full-redis-writes-e8a80e59a2
     - redis-saved-restart-211-3c0737ca8f39
     - nov-full-delta-event-prune-4baecc647ec9

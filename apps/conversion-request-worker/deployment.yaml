@@ -21,7 +21,7 @@ spec:
       - name: team5-dockerhub
       containers:
       - name: worker
-        image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+        image: seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6
         imagePullPolicy: IfNotPresent
         command:
         - python
@@ -57,10 +57,6 @@ spec:
         - name: recommendation-token
           mountPath: /run/secrets
           readOnly: true
-        - name: conversion-worker-code
-          mountPath: /app/conversion_request_worker.py
-          subPath: conversion_request_worker.py
-          readOnly: true
       volumes:
       - name: recommendation-token
         secret:
@@ -68,6 +64,3 @@ spec:
           items:
           - key: recommendation_token
             path: recommendation_token
-      - name: conversion-worker-code
-        configMap:
-          name: conversion-worker-code-a202b7cb4f83
