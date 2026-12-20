@@ -144,7 +144,21 @@ spec:
             secretName: airflow-backup-discord
             items: [{key: url, path: url}]
         - name: dags
-          configMap: {name: airflow-dag}
+          projected:
+            sources:
+              - configMap:
+                  name: airflow-dag
+                  items:
+                    - {key: .airflowignore, path: .airflowignore}
+                    - {key: common_model_retraining_283_1218.py, path: common_model_retraining_283_1218.py}
+                    - {key: replay_automation_283_1218.py, path: replay_automation_283_1218.py}
+                    - {key: training-worker-283.yaml, path: training-worker-283.yaml}
+              - configMap:
+                  name: airflow-managed-dags
+                  items:
+                    - {key: common_model_retraining.py, path: common_model_retraining.py}
+                    - {key: replay_automation.py, path: replay_automation.py}
+                    - {key: rustfs_d_backup_daily.py, path: rustfs_d_backup_daily.py}
         - name: executor
           projected:
             sources:

@@ -10,7 +10,8 @@
 | airflow-executor | worker-config.yaml에 기존 7Gi 요청과 10Gi 상한, 볼륨 및 계정 설정 유지 |
 | airflow-worker-release | worker-release.yaml에서 전체 커밋 및 digest 지정 |
 | airflow-training | 외부 관리. 마감별 명세, 구매 전환 입력, 실험 ID와 재생 설정 유지 |
-| airflow-dag | 외부 관리. 기존 DAG 3개와 #283 파일 3개 및 .airflowignore 보존 |
+| airflow-dag | 외부 관리. 원본은 유지하며 #283 파일 3개 및 .airflowignore만 연결 |
+| airflow-managed-dags | 엔코아에서 승인한 일반 DAG 3개를 dags/에서 생성 |
 
 기존 DAG의 내용 해시와 일치하는 엔코아 소스는 common_model_retraining.py(7680cf5),
 replay_automation.py(c000d9e), rustfs_d_backup_daily.py(968c0e7)이다.
@@ -83,7 +84,12 @@ GitOps에서 관리하지 않는 airflow-dag와 airflow-training은 앱 동기�
 
 1. 기존 실행과 대기 태스크, #283 별도 DAG 및 학습 템플릿, .airflowignore와 학습 입력·출력 설정을 대조한다.
 2. Recreate가 가능한 시점에 일 배치용 ConfigMap과 스케줄러 볼륨을 준비하고, 두 템플릿 경로와 이미지 digest를 확인한다.
-3. 외부 DAG 관리자가 기존 추가 파일을 보존한 채 차이가 있는 두 파일만 검토한다. DAG 파싱과 태스크별 이미지 선택을 확인하기 전에는 학습 이미지 자동 교체를 진행하지 않는다.
+3. 전환 시 airflow-managed-dags를 먼저 준비한다. 일 배치 템플릿과 본체·학습 파드의 dags 볼륨을 함께 확인한다. #283 전용 템플릿은 수정하지 않는다. DAG 파싱과 태스크별 이미지 선택을 확인하기 전에는 학습 이미지 자동 교체를 진행하지 않는다.
+
+전환 후 일반 DAG는 엔코아 dev의 airflow/dags에서 수정한다. Jenkins가 승인된 세 파일을
+묶음으로 반영하므로 이 폴더를 따로 편집하지 않는다. 파일명은 고정하며 추가·삭제는 별도 검토한다.
+같은 이름의 ConfigMap을 쓰므로 이후 코드 변경만으로 Deployment를 다시 만들지 않는다.
+스케줄러와 DAG 처리기의 파일 해시 일치와 실제 DAG 파싱 성공은 별도로 확인한다.
 
 저장소 루트에서 아래 검사를 실행한다. 로컬 kubectl kustomize와 Python AST를 사용하며
 DAG를 실행하지 않는다. 외부 ConfigMap 실물, 학습 파드 기동, 운영 동기화는 검사 범위 밖이다.

@@ -48,7 +48,7 @@ spec:
   volumes:
     - name: dags
       configMap:
-        name: airflow-dag
+        name: airflow-managed-dags
         items:
           - {key: replay_automation.py, path: replay_automation.py}
     - name: shared

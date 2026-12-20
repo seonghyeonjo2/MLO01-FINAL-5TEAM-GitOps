@@ -34,7 +34,7 @@ class TaskRelease(unittest.TestCase):
         self.assertRegex(image, r"^seonghyeonjo2/final-project:airflow-task-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}$")
         pod = yaml.safe_load(data["daily-task.yaml"])
         original = (CI.parent / "airflow/task/pod-template.yaml").read_text(encoding="utf8")
-        self.assertEqual(pod, yaml.safe_load(original.replace("__TASK_IMAGE__", image)))
+        self.assertEqual(pod, yaml.safe_load(original.replace("name: airflow-dag", "name: airflow-managed-dags").replace("__TASK_IMAGE__", image)))
         base, = [c for c in pod["spec"]["containers"] if c["name"] == "base"]
         self.assertEqual(base["image"], image)
 
@@ -60,7 +60,7 @@ class TaskRelease(unittest.TestCase):
             self.assertEqual((cm["kind"], cm["metadata"]["name"]), ("ConfigMap", NAME))
             data = cm["data"]
             task = data["daily-task.yaml"]
-            self.assertEqual(yaml.safe_load(task), yaml.safe_load(ci.task_release(candidate)["data"]["daily-task.yaml"]))
+            self.assertEqual(yaml.safe_load(task), yaml.safe_load(ci.task_release(dict(candidate, gitops_revision="a"*40))["data"]["daily-task.yaml"]))
             with patch.object(rollout, "get", return_value=cm):
                 state = rollout.inspect_app(NAME, apps[NAME]["images"])
             fake = Mock()

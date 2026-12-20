@@ -20,7 +20,7 @@ configMaps:
   frontend: [frontend-runtime, frontend-envoy, frontend-nginx]
   backend: [backend-runtime, rec-ranking-selection-4afea8b648fa]
   cloudflared: [cloudflared-envoy]
-  airflow: [airflow-control-config, airflow-config, airflow-executor, airflow-worker-release]
+  airflow: [airflow-control-config, airflow-config, airflow-executor, airflow-worker-release, airflow-managed-dags]
   airflow-task-release: [airflow-task-release]
   replay: [replay-template]
   day-close: [day-close-template]

@@ -8,3 +8,11 @@ resources:
   - worker-config.yaml
 components:
   - ../../migration/airflow-ml
+configMapGenerator:
+  - name: airflow-managed-dags
+    options:
+      disableNameSuffixHash: true
+    files:
+      - dags/common_model_retraining.py
+      - dags/replay_automation.py
+      - dags/rustfs_d_backup_daily.py

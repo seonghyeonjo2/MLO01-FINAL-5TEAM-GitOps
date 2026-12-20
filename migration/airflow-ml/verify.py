@@ -64,9 +64,10 @@ def verify(inputs, app=APP):
     pair(release)
     expected = yaml.safe_load(inputs[EXECUTOR][TEMPLATE])
     update(expected, release)
+    project_dags(expected["spec"])
     proc = subprocess.run(["kubectl", "kustomize", str(app)], capture_output=True, check=True)
     rendered = config_maps(yaml.safe_load_all(proc.stdout))
-    require(set(rendered) == {CONFIG, EXECUTOR, RELEASE, "airflow-control-config"},
+    require(set(rendered) == {CONFIG, EXECUTOR, RELEASE, "airflow-control-config", "airflow-managed-dags"},
             "Unexpected ConfigMap ownership")
     require(rendered[RELEASE] == release and rendered[CONFIG] == {**inputs[CONFIG], COMMIT: release["gitCommit"]},
             "Unexpected Airflow config change")
@@ -74,6 +75,19 @@ def verify(inputs, app=APP):
             yaml.safe_load(rendered[EXECUTOR][TEMPLATE]) == expected,
             "Unexpected worker template change")
     return rendered
+
+
+def project_dags(spec):
+    volume, = [v for v in spec["volumes"] if v["name"] == "dags"]
+    keys = (".airflowignore", "common_model_retraining_283_1218.py",
+            "replay_automation_283_1218.py", "training-worker-283.yaml")
+    managed = ("common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py")
+    sources = [{"configMap": {"name": "airflow-dag", "items": [{"key": k, "path": k} for k in keys]}},
+               {"configMap": {"name": "airflow-managed-dags", "items": [{"key": k, "path": k} for k in managed]}}]
+    if volume.get("configMap") == {"name": "airflow-dag"}:
+        del volume["configMap"]
+        volume["projected"] = {"sources": sources}
+    require(volume == {"name": "dags", "projected": {"sources": sources}}, "Unexpected DAG projection")
 
 
 def check_snapshot(inputs):

@@ -7,7 +7,7 @@ import sys
 import unittest
 
 import yaml
-from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair
+from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair, project_dags
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROL = "airflow-control-config"
@@ -40,6 +40,7 @@ class Alignment(unittest.TestCase):
         self.assertEqual(len(set(images.values())), 1)
         self.assertRegex(images["api"], r"^seonghyeonjo2/final-project:airflow-control-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}$")
         other = deepcopy(deployment(self.source))
+        project_dags(other)
         for c in other["containers"]:
             for env in c.get("env", []):
                 if "fieldRef" in env.get("valueFrom", {}):
@@ -64,6 +65,7 @@ class Alignment(unittest.TestCase):
         self.assertEqual((base["name"], base["image"]), ("base", release["image"]))
         self.assertEqual([e["value"] for e in base["env"] if e["name"] == COMMIT], [release["gitCommit"]])
         other = yaml.safe_load(self.dev[EXECUTOR][TEMPLATE])
+        project_dags(other["spec"])
         resources = other["spec"]["containers"][0]["resources"]
         resources.setdefault("limits", {"memory": "10Gi"})
         self.assertTrue(worker == other, "Unexpected executor drift")
@@ -94,7 +96,12 @@ class Alignment(unittest.TestCase):
         rules = yaml.safe_load((ROOT / "migration/ownership/sources.yaml").read_bytes())
         self.assertCountEqual(rules["externalConfigMaps"]["airflow"], ["airflow-dag", "airflow-training"])
         self.assertFalse({"airflow-dag", "airflow-training"} & self.maps.keys())
-        dags = self.dev["airflow-dag"]
+        dags = self.maps["airflow-managed-dags"]
+        self.assertEqual(set(dags), {"common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py"})
+        self.assertEqual(dags, {k: self.dev["airflow-dag"][k].replace("\r\n", "\n") for k in dags})
+        daily = yaml.safe_load(self.task["daily-task.yaml"])
+        volume, = [v for v in daily["spec"]["volumes"] if v["name"] == "dags"]
+        self.assertEqual(volume["configMap"]["name"], "airflow-managed-dags")
         for name in ("common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py"):
             ast.parse(dags[name], filename=name)
         for name in ("common_model_retraining.py", "replay_automation.py"):
