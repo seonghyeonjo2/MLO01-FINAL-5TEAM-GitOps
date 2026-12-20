@@ -52,3 +52,42 @@ Airflow는 Recreate로 교체되며 초기화 컨테이너에서 DB 마이그레
 airflow-task-release의 daily-task.yaml을 서로 다른 파일로 투영한다. 일 배치용 파일은
 초기 이관을 위해 선택 사항이다. 이 파일이 준비될 때까지 일 배치 DAG를 전환하지 않는다.
 [최초 이미지 등록과 교체 순서](../../migration/airflow-task/README.md)를 따른다.
+
+## 11-16-4 배포 전 대조
+
+2026-12-20 17:56 KST 저장 기록과 GitOps ea8158b의 로컬 렌더링을 비교했다.
+엔코아 053aa8d의 Airflow 경로는 로컬 origin/dev 94cecde와 동일했다.
+이 시점의 Argo CD airflow 앱은 dev의 infra/srcs/kubernetes/airflow를 추적했고
+OutOfSync / Healthy였다. 저장 기록에 남은 패치 6개의 내용과 현재 운영 상태는 확인하지 않았다.
+
+| 대상 | 대조 결과 |
+| --- | --- |
+| Airflow 본체 | migrate, api, scheduler, dag-processor 모두 airflow-control-sha-27e1cbd이며 저장한 파드의 digest와 일치 |
+| ConfigMap | airflow-config 9개, airflow-control-config 11개, airflow-executor 1개, airflow-worker-release 2개의 저장 지문 일치 |
+| 학습 워커 | ml-train-sha-058ed6f…와 digest 6597e3c634f8…가 실행기와 릴리스에서 일치. 전체 커밋은 worker-release.yaml 참조 |
+| 출력 경로 | GitOps는 기존 리허설 하위 경로를 유지한다. 엔코아 기본 경로는 /opt/airflow/shared/retraining이다. 재학습 전 별도 확정이 필요하다 |
+| 메모리 | 학습 요청은 모두 7Gi다. GitOps와 저장 기록에는 상한 10Gi가 있고 엔코아 기본 템플릿에는 상한이 없다 |
+| 스케줄러 볼륨 | 저장 지문은 airflow-executor 단일 ConfigMap과 일치한다. GitOps의 두 템플릿 투영 및 airflow-task-sha-94cecde 사용은 미확인 |
+
+DAG는 위 17:56 자료에 내용이 없어서 기존 04:53 UTC 대조 기록에 명시된 커밋으로 비교했다.
+아래 값은 소스 파일의 SHA-256 앞 12자리다. 실행 중인 DAG의 최신 해시를 뜻하지 않는다.
+
+| DAG 파일 | 기존 기록의 소스 | 엔코아 94cecde | 차이 |
+| --- | --- | --- | --- |
+| common_model_retraining.py | 67bd638abaf9 | 0f8c06d08832 | 이미지 교체 중 request 대기 및 등록 재시도 정책 |
+| replay_automation.py | c872ea78d4dd | 779248294f45 | close_day 전용 템플릿 및 교체 중 마감 예약 건너뛰기 |
+| rustfs_d_backup_daily.py | fc89a5648a08 | fc89a5648a08 | 동일. 별도 백업 이미지 사용 |
+
+GitOps에서 관리하지 않는 airflow-dag와 airflow-training은 앱 동기화만으로 갱신되지 않는다.
+전환 전 아래 사항을 확인한다.
+
+1. 기존 실행과 대기 태스크, #283 별도 DAG 및 학습 템플릿, .airflowignore와 학습 입력·출력 설정을 대조한다.
+2. Recreate가 가능한 시점에 일 배치용 ConfigMap과 스케줄러 볼륨을 준비하고, 두 템플릿 경로와 이미지 digest를 확인한다.
+3. 외부 DAG 관리자가 기존 추가 파일을 보존한 채 차이가 있는 두 파일만 검토한다. DAG 파싱과 태스크별 이미지 선택을 확인하기 전에는 학습 이미지 자동 교체를 진행하지 않는다.
+
+저장소 루트에서 아래 검사를 실행한다. 로컬 kubectl kustomize와 Python AST를 사용하며
+DAG를 실행하지 않는다. 외부 ConfigMap 실물, 학습 파드 기동, 운영 동기화는 검사 범위 밖이다.
+
+~~~text
+python -B migration/airflow-ml/test_alignment.py <엔코아_저장소_경로>
+~~~
