@@ -52,7 +52,7 @@ spec:
         runAsGroup: 1000
       initContainers:
         - name: migrate
-          image: &image seonghyeonjo2/final-project:airflow-control-sha-27e1cbd@sha256:91612146323df3ccba01ede060e5c2fd73423c05d94c9c3bc0055f9a083efa3d
+          image: &image seonghyeonjo2/final-project:airflow-control-sha-36bd858@sha256:92374e1e39f44af28371fbf43da84ff1a071b4ffadf0b2792a75cf586515918b
           imagePullPolicy: IfNotPresent
           args:
             - sh
