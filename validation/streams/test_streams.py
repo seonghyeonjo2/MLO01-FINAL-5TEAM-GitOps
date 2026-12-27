@@ -31,10 +31,12 @@ class StreamMigration(unittest.TestCase):
         self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true')))
         for app in APPS:
             shutil.copytree(ROOT/'apps'/app, self.root/'apps'/app)
-        result = receipt('redis-consumer', 'spark')
+        result = receipt('redis-consumer', 'spark', feedback=True)
         result['gitops_revision'] = 'b' * 40
         plan = release.preview(release.build_plan(result, streams=True, feedback=False,
                                                   profile='spark-nov-full'))
+        self.assertEqual(plan['applications']['feedback-bronze-1216']['action'], 'guarded')
+        self.assertEqual(plan['applications']['spark']['action'], 'inactive-profile')
         self.apps = {a: plan['applications'][a] for a in APPS}
 
     def test_initial_bindings(self):

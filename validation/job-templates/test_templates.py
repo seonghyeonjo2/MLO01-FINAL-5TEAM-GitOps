@@ -32,7 +32,7 @@ class Templates(unittest.TestCase):
 
     def test_source_contract(self):
         for name, data in self.current.items():
-            original = yaml.safe_load((K8S / name / "job.yaml").read_bytes())
+            original = yaml.safe_load((APPS / name / "job.yaml.txt").read_bytes())
             spec = original["spec"]["template"]["spec"]
             for c in spec.get("initContainers", []) + spec["containers"]:
                 c["image"] = data["image"]

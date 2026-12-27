@@ -1,0 +1,135 @@
+"""Offline cross-repository contract. Only temporary manifests and synthetic receipts."""
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class Cutover(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        for name in ('apps', 'migration'):
+            shutil.copytree(ROOT / name, self.root / name)
+        self.enterContext(patch.dict(os.environ, CD_GITOPS_ENABLED='true'))
+        self.enterContext(patch.object(release, 'K8S', self.root / 'no-legacy-yaml'))
+        self.enterContext(patch.object(check, 'K8S', self.root / 'no-legacy-yaml'))
+
+    def test_selected_images_and_next_job_templates(self):
+        apps = ci.validate_cutover(self.root)
+        before = gitops_check.validate(self.root)
+        jobs = ('frontend', 'backend', 'conversion-worker', 'ml', 'redis-consumer',
+                'day-close', 'airflow', 'airflow-task', 'mlflow')
+        rules = detect_changes.load_rules()
+        scoped = dict(rules, pipelines={job: rules['pipelines'][job] for job in jobs})
+        plan = detect_changes.plan([], scoped, full=True, present=set())
+        self.assertEqual(set(plan['ci']['builds']), set(jobs))
+        head = 'f' * 40
+        plan.update(head=head, base='b'*40, gitops_revision='a'*40, gitops_manual_review=[])
+        plan['tags'] = {job: ci.REPO + ':' + role + '-sha-' + (head if job == 'ml' else head[:7])
+                        for job, role in plan['ci']['builds'].items()}
+        receipts = {job: f'sha256:{i:064x}' for i, job in enumerate(plan['tags'], 1)}
+        candidate = ci.candidate(plan, receipts, True)
+        selected = release.preview(release.build_plan(candidate, feedback=False, streams=True))['applications']
+        expected_apps = {'frontend', 'backend', 'conversion-request-worker', 'cart-worker', 'mlflow',
+                         'redis-consumer', 'replay', 'day-close', 'airflow', 'airflow-task-release'}
+        self.assertEqual(set(selected), expected_apps)
+        for name, item in selected.items():
+            self.assertIn(item['action'], ('sync', 'guarded'))
+            self.assertEqual(item['path'], apps[name])
+            self.assertTrue(item['images'])
+        writer.update(self.root, selected)
+        self.assertEqual(gitops_check.validate(self.root), before)
+        pods, maps, _, _ = gitops_check.inventory(self.root)
+        for name, item in selected.items():
+            for role, ref in item['images'].items():
+                if role in release.TEMPLATES:
+                    self.assertEqual(maps[release.TEMPLATES[role]]['image'], ref)
+                elif role == 'airflow-worker-release':
+                    self.assertEqual(maps[role]['image'], ref)
+                else:
+                    web = {'frontend': [('frontend', ['django', 'copy-static'])],
+                           'backend': [('backend', ['fastapi'])]}
+                    for workload, expected in (web | release.WORKLOADS)[name]:
+                        pod = pods[workload]
+                        containers = pod.get('initContainers', []) + pod['containers']
+                        images = {c['name']: c['image'] for c in containers}
+                        self.assertTrue(all(images[k] == ref for k in expected))
+
+    def test_missing_feedback_never_falls_back(self):
+        path = self.root/'apps/feedback/deployment.yaml'
+        path.write_text('kind: List\nmetadata: {name: missing}\nitems: []\n')
+        with self.assertRaises((ValueError, KeyError, gitops_check.subprocess.CalledProcessError)):
+            gitops_check.validate(self.root)
+
+    def test_plan_freezes_only_checked_inputs(self):
+        plan = self.root / 'plan.json'
+        revision = 'a' * 40
+        plan.write_text(json.dumps({'gitops_revision': revision}))
+        with patch.object(sys, 'argv', ['check', '--plan', str(plan), str(self.root)]):
+            with patch.object(ci, 'checkout_revision', side_effect=[revision, 'b' * 40]):
+                with self.assertRaisesRegex(ValueError, 'changed during checks'):
+                    gitops_check.main()
+            self.assertFalse((self.root / 'inputs').exists())
+            with patch.object(ci, 'checkout_revision', return_value=revision):
+                gitops_check.main()
+        frozen = json.loads(plan.read_bytes())['inputs']
+        inputs = gitops_check.inputs
+        self.assertEqual(set(frozen['hashes']), {inputs.NGINX, inputs.DAILY})
+        self.assertEqual(frozen['hashes'][inputs.NGINX], (self.root / 'nginx.sha256').read_text())
+        for name in frozen['hashes']:
+            self.assertTrue(inputs.read(self.root / 'inputs', frozen, name, revision))
+
+    def test_nginx_from_rendered_config(self):
+        path = self.root/'apps/frontend/nginx-config.yaml'
+        path.write_text(path.read_text() + '    # isolated-marker\n')
+        result = gitops_check.validate(self.root)
+        self.assertIn(b'isolated-marker', result['default.conf'])
+
+    def test_unregistered_app_is_blocked(self):
+        (self.root/'apps/new-service').mkdir()
+        with self.assertRaisesRegex(ValueError, 'Unregistered'):
+            gitops_check.validate(self.root)
+
+    def test_reject_external_resource_before_render(self):
+        directory = self.root / 'apps/frontend'
+        path = directory / 'kustomization.yaml'
+        path.write_text('resources: [https://example.invalid/resource.yaml]')
+        with self.assertRaisesRegex(ValueError, 'Non-local'):
+            gitops_check.local_inputs(directory)
+
+    def test_settings_cannot_shadow_web_runtime(self):
+        path = self.root/'apps/frontend/deployment.yaml'
+        source = path.read_text()
+        field = 'configMapKeyRef: {name: frontend-runtime, key: SCREEN_BEHAVIOR_SCOPE}'
+        self.assertIn(field, source)
+        path.write_text(source.replace(field, 'configMapKeyRef: {name: frontend-runtime, key: OTHER}'))
+        with self.assertRaisesRegex(ValueError, 'missing managed ConfigMap key: frontend-runtime'):
+            gitops_check.validate(self.root)
+
+    def test_wrong_run_is_blocked(self):
+        path = self.root/'apps/delta/deployment.yaml'
+        path.write_text(path.read_text().replace('nov-full-20261212-run', 'redis-consumer-run'))
+        with self.assertRaises(ValueError):
+            gitops_check.validate(self.root)
+
+
+if __name__ == '__main__':
+    ci_root = Path(sys.argv.pop(1)).resolve() / 'infra/srcs/kubernetes/ci-cd'
+    if sys.argv[1:2] == ['--layout']:
+        del sys.argv[1]
+        ROOT = Path(sys.argv.pop(1)).resolve()
+    sys.path[:0] = [str(ci_root / part) for part in ('config', 'dispatcher', 'argocd')]
+    import ci
+    import check
+    import detect_changes
+    import gitops_check
+    import gitops_main as writer
+    import release
+    unittest.main()

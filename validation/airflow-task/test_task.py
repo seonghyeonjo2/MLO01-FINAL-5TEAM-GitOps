@@ -34,8 +34,8 @@ class TaskRelease(unittest.TestCase):
         image = data["image"]
         self.assertRegex(image, r"^seonghyeonjo2/final-project:airflow-task-sha-[0-9a-f]{7}@sha256:[0-9a-f]{64}$")
         pod = yaml.safe_load(data["daily-task.yaml"])
-        original = (CI.parent / "airflow/task/pod-template.yaml").read_text(encoding="utf8")
-        self.assertEqual(pod, yaml.safe_load(original.replace("name: airflow-dag", "name: airflow-managed-dags").replace("__TASK_IMAGE__", image)))
+        original = (APP / POD).read_text(encoding="utf8")
+        self.assertEqual(pod, yaml.safe_load(writer.pinned_inputs.daily(original).replace("__TASK_IMAGE__", image)))
         base, = [c for c in pod["spec"]["containers"] if c["name"] == "base"]
         self.assertEqual(base["image"], image)
 
@@ -61,13 +61,17 @@ class TaskRelease(unittest.TestCase):
             self.assertEqual((cm["kind"], cm["metadata"]["name"]), ("ConfigMap", NAME))
             data = cm["data"]
             task = data["daily-task.yaml"]
-            self.assertEqual(yaml.safe_load(task), yaml.safe_load(ci.task_release(dict(candidate, gitops_revision="a"*40))["data"]["daily-task.yaml"]))
+            inputs = writer.pinned_inputs
+            with tempfile.TemporaryDirectory() as folder, patch.object(ci, "OUT", Path(folder)):
+                frozen = inputs.freeze(ci.OUT / "inputs", {inputs.DAILY: (self.app / POD).read_bytes()}, "a"*40)
+                artifact = ci.task_release(dict(candidate, gitops_revision="a"*40), frozen)
+                self.assertEqual(yaml.safe_load(task), yaml.safe_load(artifact["data"]["daily-task.yaml"]))
             with patch.object(rollout, "get", return_value=cm):
                 state = rollout.inspect_app(NAME, apps[NAME]["images"])
             fake = Mock()
             fake.kube.side_effect = [initial[0]["data"]["daily-task.yaml"], task]
             with patch.object(writer.time, "sleep"):
-                writer.check_projection(fake, NAME, state)
+                writer.check_projection(fake, NAME, state, self.root)
             self.assertEqual(fake.kube.call_count, 2 if candidate == self.new else 1)
         self.assertEqual(render(self.app), initial)
 
@@ -95,7 +99,7 @@ class TaskRelease(unittest.TestCase):
         fake = Mock()
         fake.kube.return_value = "kind: Pod"
         with patch.object(writer.time, "sleep"), self.assertRaisesRegex(RuntimeError, "not projected"):
-            writer.check_projection(fake, NAME, dict(template=self.old["images"]["airflow-task"]["image"]))
+            writer.check_projection(fake, NAME, dict(template=self.old["images"]["airflow-task"]["image"]), APP.parents[1])
 
     def test_app_source(self):
         apps = list(yaml.safe_load_all((ARGO / "gitops-main.yaml").read_bytes()))

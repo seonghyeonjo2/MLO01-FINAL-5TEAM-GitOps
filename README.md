@@ -67,3 +67,17 @@ nov-full-20261212-run은 기존 실행 설정의 참조다. 현재 재생 여부
 ~~~text
 python -B validation/streams/test_streams.py <엔코아_저장소_경로>
 ~~~
+
+## 엔코아 CI와 배포 원본 대조
+
+배포 입력은 apps 아래에 둔다. validation은 오프라인 검증용이며 Argo CD 리소스로 등록하지 않는다. 엔코아 저장소의 DAG 업무 코드와 이 저장소의 배포용 사본은 계속 대조한다. Airflow의 버전 외 구조 기준은 `validation/airflow-ml/structure.json`에 있다. 구조 변경은 필드별 차이를 검토한 뒤 기준을 갱신한다.
+
+두 워크트리가 나란히 있을 때 이 저장소 루트에서 `python -B validation/ownership/test_cutover.py ../infra-338-gitops`로 확인한다. Python 3.11 이상, PyYAML, kubectl 클라이언트가 필요하다. 웹·API·워커·재생·일 배치·Airflow·ML·MLflow에 대해 임시 사본에 합성 digest를 적용해 설정과 다음 Job 템플릿을 검사한다. 운영 데이터, 체크포인트, 실제 레지스트리나 승인 결과는 확인하지 않는다.
+
+### 엔코아 변경과 병합 순서 확인
+
+엔코아의 검증 코드가 먼저 필요하다. 로컬 비교 기준은 엔코아 `ec41c0e`다. 이 저장소 루트에서
+`python -B validation/ownership/check_pair.py <신뢰한 엔코아 워크트리> --base origin/main`을 실행한다.
+로컬 Git 기준과 수정본 각각에서 Kustomize, 합성 이미지 후보, 다음 Job 설정과 고정 입력을 확인한다.
+PyYAML과 kubectl이 필요하다. 기존 엔코아 서비스 YAML과 앱 정의는 복사하지 않는다.
+이 검사로 기존 테스트의 YAML 의존성이나 실제 클러스터 전환까지 확인할 수는 없다.
