@@ -62,6 +62,12 @@ class Cutover(unittest.TestCase):
                         images = {c['name']: c['image'] for c in containers}
                         self.assertTrue(all(images[k] == ref for k in expected))
 
+    def test_missing_feedback_never_falls_back(self):
+        path = self.root/'apps/feedback/deployment.yaml'
+        path.write_text('kind: List\nmetadata: {name: missing}\nitems: []\n')
+        with self.assertRaises((ValueError, KeyError, gitops_check.subprocess.CalledProcessError)):
+            gitops_check.validate(self.root)
+
     def test_plan_freezes_only_checked_inputs(self):
         plan = self.root / 'plan.json'
         revision = 'a' * 40
@@ -105,6 +111,12 @@ class Cutover(unittest.TestCase):
         self.assertIn(field, source)
         path.write_text(source.replace(field, 'configMapKeyRef: {name: frontend-runtime, key: OTHER}'))
         with self.assertRaisesRegex(ValueError, 'missing managed ConfigMap key: frontend-runtime'):
+            gitops_check.validate(self.root)
+
+    def test_wrong_run_is_blocked(self):
+        path = self.root/'apps/delta/deployment.yaml'
+        path.write_text(path.read_text().replace('nov-full-20261212-run', 'redis-consumer-run'))
+        with self.assertRaises(ValueError):
             gitops_check.validate(self.root)
 
 
