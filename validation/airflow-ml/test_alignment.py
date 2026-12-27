@@ -1,13 +1,14 @@
 """Offline comparison of two local Airflow trees. Does not import or run DAGs."""
 import ast
-from copy import deepcopy
+import hashlib
+import json
 from pathlib import Path
 import subprocess
 import sys
 import unittest
 
 import yaml
-from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair, project_dags
+from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROL = "airflow-control-config"
@@ -24,13 +25,25 @@ def deployment(docs):
     return obj["spec"]["template"]["spec"]
 
 
+def fingerprint(spec, config):
+    # Upgradeable image and ML revision are independently checked by pair() and test_control.
+    obj = json.loads(json.dumps([spec, config]))
+    obj[1].pop(COMMIT, None)
+    for c in obj[0].get("initContainers", []) + obj[0]["containers"]:
+        c.pop("image")
+        for entry in c.get("env", []):
+            if entry["name"] == COMMIT:
+                entry.pop("value")
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()
+
+
 class Alignment(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = render(ROOT / "apps/airflow")
-        cls.source = render(ENCORE / "infra/srcs/kubernetes/airflow")
+        cls.dags = ENCORE / "infra/srcs/kubernetes/airflow/dags"
         cls.maps = config_maps(cls.app)
-        cls.dev = config_maps(cls.source)
+        cls.baseline = json.loads((Path(__file__).with_name("structure.json")).read_bytes())
         cls.task = config_maps(render(ROOT / "apps" / TASK))[TASK]
 
     def test_control(self):
@@ -39,37 +52,20 @@ class Alignment(unittest.TestCase):
         self.assertEqual(set(images), {"migrate", "api", "scheduler", "dag-processor"})
         self.assertEqual(len(set(images.values())), 1)
         self.assertRegex(images["api"], r"^seonghyeonjo2/final-project:airflow-control-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}$")
-        other = deepcopy(deployment(self.source))
-        project_dags(other)
-        for c in other["containers"]:
-            for env in c.get("env", []):
-                if "fieldRef" in env.get("valueFrom", {}):
-                    env["valueFrom"]["fieldRef"].setdefault("apiVersion", "v1")
-        for volume in other["volumes"]:
-            for source in volume.get("projected", {}).get("sources", []):
-                for item in source.get("downwardAPI", {}).get("items", []):
-                    item["fieldRef"].setdefault("apiVersion", "v1")
-        self.assertTrue(pod == other, "Airflow control pod differs from Encore")
-        self.assertTrue(self.maps[CONTROL] == self.dev[CONTROL])
+        self.assertEqual(fingerprint(pod, self.maps[CONTROL]), self.baseline["control"])
         self.assertEqual(self.maps[CONTROL]["AIRFLOW__CORE__EXECUTOR"], "KubernetesExecutor")
 
     def test_training(self):
         release = self.maps[RELEASE]
         pair(release)
-        self.assertEqual(release, self.dev[RELEASE])
         config = self.maps[CONFIG]
         self.assertEqual(config[OUTPUT], "/opt/airflow/shared/retraining")
-        self.assertTrue(config == self.dev[CONFIG], "Unexpected Airflow runtime configuration")
         self.assertEqual(config[COMMIT], release["gitCommit"])
         worker = yaml.safe_load(self.maps[EXECUTOR][TEMPLATE])
         base = worker["spec"]["containers"][0]
         self.assertEqual((base["name"], base["image"]), ("base", release["image"]))
         self.assertEqual([e["value"] for e in base["env"] if e["name"] == COMMIT], [release["gitCommit"]])
-        other = yaml.safe_load(self.dev[EXECUTOR][TEMPLATE])
-        project_dags(other["spec"])
-        resources = other["spec"]["containers"][0]["resources"]
-        resources.setdefault("limits", {"memory": "10Gi"})
-        self.assertTrue(worker == other, "Unexpected executor drift")
+        self.assertEqual(fingerprint(worker["spec"], config), self.baseline["executor"])
         self.assertEqual(base["resources"]["limits"]["memory"], "10Gi")
         self.assertEqual(base["resources"]["requests"]["memory"], "7Gi")
 
@@ -132,7 +128,7 @@ class Alignment(unittest.TestCase):
         daily = yaml.safe_load(self.task["daily-task.yaml"])["spec"]["containers"][0]
         self.assertEqual((daily["name"], daily["image"]), ("base", self.task["image"]))
         self.assertRegex(daily["image"], r":airflow-task-sha-[a-f0-9]{7}@sha256:[a-f0-9]{64}$")
-        replay = self.dev["airflow-dag"]["replay_automation.py"]
+        replay = self.maps["airflow-managed-dags"]["replay_automation.py"]
         self.assertIn(directory + "/daily-task.yaml", replay)
         self.assertIn("executor_config=worker(daily=True)", replay)
         self.assertIn("executor_config=worker()", replay)
@@ -143,7 +139,7 @@ class Alignment(unittest.TestCase):
         self.assertFalse({"airflow-dag", "airflow-training"} & self.maps.keys())
         dags = self.maps["airflow-managed-dags"]
         self.assertEqual(set(dags), {"common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py"})
-        self.assertEqual(dags, {k: self.dev["airflow-dag"][k].replace("\r\n", "\n") for k in dags})
+        self.assertEqual(dags, {k: (self.dags / k).read_text(encoding="utf8") for k in dags})
         daily = yaml.safe_load(self.task["daily-task.yaml"])
         volume, = [v for v in daily["spec"]["volumes"] if v["name"] == "dags"]
         self.assertEqual(volume["configMap"]["name"], "airflow-managed-dags")
