@@ -13,11 +13,13 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-APPS = {'redis-consumer': 'redis-consumer', 'delta': 'delta-loader'}
+DRIVERS = {'spark-nov-full': 'spark-decision', 'delta': 'delta-loader'}
+APPS = {'redis-consumer': 'redis-consumer', **DRIVERS}
 
 
 def render(root, name):
-    raw = subprocess.check_output(['kubectl', 'kustomize', str(root/'apps'/name)])
+    directory = release.GITOPS_PATHS.get(name, name)
+    raw = subprocess.check_output(['kubectl', 'kustomize', str(root/'apps'/directory)])
     return {d['metadata']['name']: d for d in yaml.safe_load_all(raw) if d['kind'] == 'Deployment'}
 
 
@@ -30,8 +32,9 @@ class StreamMigration(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true')))
         for app in APPS:
-            shutil.copytree(ROOT/'apps'/app, self.root/'apps'/app)
-        result = receipt('redis-consumer', 'spark', feedback=True)
+            directory = release.GITOPS_PATHS.get(app, app)
+            shutil.copytree(ROOT/'apps'/directory, self.root/'apps'/directory)
+        result = receipt('redis-consumer', 'spark', 'spark-decision', feedback=True)
         result['gitops_revision'] = 'b' * 40
         plan = release.preview(release.build_plan(result, streams=True, feedback=False,
                                                   profile='spark-nov-full'))
@@ -101,26 +104,65 @@ class StreamMigration(unittest.TestCase):
         self.assertEqual(mount['subPath'], 'prometheus_client')
         self.assertIs(mount['readOnly'], True)
 
+    def test_worker_placement_and_termination(self):
+        for app in ('cart-worker', 'conversion-request-worker'):
+            spec = render(ROOT, app)[app]['spec']
+            worker_drain.check_spec(spec)
+            template = spec['template']['spec']
+            self.assertEqual(template['terminationGracePeriodSeconds'], 90, app)
+            if app == 'cart-worker':
+                affinity = template.get('affinity', {}).get('nodeAffinity', {})
+                required = affinity.get('requiredDuringSchedulingIgnoredDuringExecution', {})
+                terms = required.get('nodeSelectorTerms', [])
+                self.assertTrue(terms, 'cart-worker must exclude k8s-02')
+                # Terms are ORed. Every alternative must exclude this host.
+                for term in terms:
+                    self.assertIn({'key': 'kubernetes.io/hostname', 'operator': 'NotIn',
+                                   'values': ['k8s-02']}, term['matchExpressions'])
+
+    def test_stopped_drivers_block_release(self):
+        for app, name in DRIVERS.items():
+            with self.subTest(app=app):
+                doc = render(self.root, app)[name]
+                self.assertEqual(doc['spec']['replicas'], 0)
+                self.assertEqual(doc['spec']['strategy']['type'], 'Recreate')
+                current = deepcopy(doc)
+                current['status'] = {'replicas': 0}
+                self.assertFalse(guard.stable(app, current))
+                issues = gitops_cutover.compare(app, {'kind': 'List', 'items': [current]}, [doc])
+                self.assertIn(name + '.replicas', issues)
+                state = {'run': 'test', 'positions': {'0': 31}, 'identity': ['uri', 'query']}
+                with self.assertRaisesRegex(ValueError, 'unexpected Recreate topology'):
+                    guard.check(app, doc, current, {}, [], state, 'test',
+                                pod(doc)['containers'][0]['image'], 'before')
+
     def test_only_images_change(self):
         before = {app: render(self.root, app) for app in APPS}
         files = gitops_main.update(self.root, self.apps)
         self.assertEqual(set(files), {'apps/redis-consumer/deployment.yaml',
                                      'apps/redis-consumer/recovery-watcher.yaml',
+                                     'apps/spark/decision.yaml',
                                      'apps/delta/deployment.yaml'})
         for app, docs in before.items():
             image = self.apps[app]['images'][app]
             for doc in docs.values():
                 container, = pod(doc)['containers']
                 container['image'] = image
-                if app == 'delta':
-                    var, = [e for e in container['env'] if e['name'] == 'DELTA_IMAGE']
+                if app in DRIVERS:
+                    self.assertEqual(doc['spec']['replicas'], 0)
+                    key = 'DELTA_IMAGE' if app == 'delta' else 'SPARK_IMAGE'
+                    var, = [e for e in container['env'] if e['name'] == key]
                     var['value'] = image
             self.assertEqual(docs, render(self.root, app))
 
-    def test_stream_guard(self):
+    def test_running_stream_guard(self):
         states = []
         for app, name in APPS.items():
             doc = render(self.root, app)[name]
+            if app in DRIVERS:
+                # Exercise the running path only in memory, never in the GitOps source.
+                self.assertEqual(doc['spec']['replicas'], 0)
+                doc['spec']['replicas'] = 1
             c, = pod(doc)['containers']
             n = 3 if app == 'redis-consumer' else 1
             self.assertEqual(doc['spec']['replicas'], n)
@@ -162,14 +204,17 @@ class StreamMigration(unittest.TestCase):
                 with patch.dict(maps['delta-storage']['data'], DATA06_CHECKPOINT_ROOT='other'):
                     with self.assertRaises(ValueError):
                         guard.check(**args)
-        guard.same_input(*states)
+        for state in states[1:]:
+            guard.same_input(states[0], state)
 
 
 if __name__ == '__main__':
     root = Path(sys.argv.pop(1)).resolve()
     sys.path.insert(0, str(root/'infra/srcs/kubernetes/ci-cd/dispatcher/tests'))
     from test_release import receipt, release
+    import gitops_cutover
     import gitops_main
     import stream_guard as guard
     import stream_probe as probe
+    import worker_drain
     unittest.main()

@@ -53,7 +53,8 @@ kind: Deployment
 metadata:
   name: spark-decision
 spec:
-  replicas: 1
+  # Keep the replay driver stopped until the run and checkpoint are approved.
+  replicas: 0
   selector:
     matchLabels:
       app: spark-decision
