@@ -38,6 +38,17 @@ spec:
         - $(ACTION_TOPIC)
         - --refined-topic
         - $(REFINED_TOPIC)
+        - --prediction-topic
+        - rec_conversion_request
+        - --prediction-input-calculator
+        - libs.features.redis_purchase_inputs:calculate
+        - --prediction-input-version
+        - sequence-input-v1
+        - --benchmark-progress
+        ports:
+        - name: apply-metrics
+          containerPort: 9110
+          protocol: TCP
         env:
         - name: KAFKA_BOOTSTRAP_SERVERS
           value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
@@ -111,10 +122,17 @@ spec:
       initContainers:
       - name: provide-prometheus-client
         image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+        securityContext:
+          allowPrivilegeEscalation: false
         command:
-        - python3
+        - python
+        - -B
         - -c
-        - import shutil, prometheus_client; from pathlib import Path; shutil.copytree(Path(prometheus_client.__file__).parent, "/shared/prometheus_client", dirs_exist_ok=True)
+        - |
+          import shutil
+          from pathlib import Path
+          import prometheus_client
+          shutil.copytree(Path(prometheus_client.__file__).parent, "/shared/prometheus_client", dirs_exist_ok=True)
         volumeMounts:
         - name: metrics-library
           mountPath: /shared

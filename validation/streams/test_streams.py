@@ -65,6 +65,42 @@ class StreamMigration(unittest.TestCase):
             self.assertTrue(all(m['readOnly'] and m['mountPath'] == '/opt/data06/' + m['subPath']
                                 for m in mounted))
 
+    def test_redis_prediction_args_match_worker(self):
+        consumer, = pod(render(self.root, 'redis-consumer')['redis-consumer'])['containers']
+        worker, = pod(render(ROOT, 'conversion-request-worker')['conversion-request-worker'])['containers']
+        topic, = [v['value'] for v in worker['env'] if v['name'] == 'CONVERSION_WORKER_TOPIC']
+        self.assertEqual(topic, 'rec_conversion_request')
+        args = consumer['args']
+        for flag, value in (
+            ('--prediction-topic', topic),
+            ('--prediction-input-calculator', 'libs.features.redis_purchase_inputs:calculate'),
+            ('--prediction-input-version', 'sequence-input-v1'),
+        ):
+            self.assertEqual(args.count(flag), 1, flag)
+            self.assertEqual(args[args.index(flag) + 1], value, flag)
+        self.assertEqual(args.count('--benchmark-progress'), 1)
+
+    def test_redis_metrics_init(self):
+        spec = pod(render(self.root, 'redis-consumer')['redis-consumer'])
+        consumer, = spec['containers']
+        port, = [p for p in consumer['ports'] if p['name'] == 'apply-metrics']
+        self.assertEqual(port['containerPort'], 9110)
+        self.assertEqual(port.get('protocol', 'TCP'), 'TCP')
+        self.assertEqual(consumer['readinessProbe']['httpGet'], {'path': '/metrics', 'port': 9110})
+        init, = spec['initContainers']
+        self.assertEqual(init['name'], 'provide-prometheus-client')
+        self.assertIs(init['securityContext']['allowPrivilegeEscalation'], False)
+        self.assertEqual(init['command'][:3], ['python', '-B', '-c'])
+        self.assertIn('copytree', init['command'][3])
+        self.assertIn('/shared/prometheus_client', init['command'][3])
+        self.assertEqual(init['volumeMounts'], [{'name': 'metrics-library', 'mountPath': '/shared'}])
+        volume, = [v for v in spec['volumes'] if v['name'] == 'metrics-library']
+        self.assertIn('emptyDir', volume)
+        mount, = [m for m in consumer['volumeMounts'] if m['name'] == 'metrics-library']
+        self.assertEqual(mount['mountPath'], '/opt/data06/prometheus_client')
+        self.assertEqual(mount['subPath'], 'prometheus_client')
+        self.assertIs(mount['readOnly'], True)
+
     def test_only_images_change(self):
         before = {app: render(self.root, app) for app in APPS}
         files = gitops_main.update(self.root, self.apps)
@@ -115,6 +151,13 @@ class StreamMigration(unittest.TestCase):
                 guard.check(**dict(args, expected_run='other'))
             with self.assertRaises(ValueError):
                 guard.check(**dict(args, probe=dict(state, positions={'0': 30})))
+            if app == 'redis-consumer':
+                stale = deepcopy(doc)
+                flags = pod(stale)['containers'][0]['args']
+                index = flags.index('--prediction-topic')
+                del flags[index:index + 2]
+                with self.assertRaisesRegex(ValueError, 'stream settings differ'):
+                    guard.check(**dict(args, live=stale))
             if app == 'delta':
                 with patch.dict(maps['delta-storage']['data'], DATA06_CHECKPOINT_ROOT='other'):
                     with self.assertRaises(ValueError):

@@ -62,6 +62,10 @@ Django와 copy-static은 같은 이미지 digest를 사용한다. backend-runtim
 
 nov-full-20261212-run은 기존 실행 설정의 참조다. 현재 재생 여부나 새 시험 ID로 해석하지 않는다. 실행 ID와 토픽, 그룹별 오프셋, delta-storage의 체크포인트 경로와 delta-state PVC는 이미지 교체로 바꾸지 않는다. live-redis-consumer는 별도 대상이다.
 
+Redis 컨슈머는 `libs.features.redis_purchase_inputs:calculate`로 입력 6개를 계산해 `sequence-input-v1` 요청을 구매 전환 워커의 `rec_conversion_request` 토픽에 발행한다. 발행 인자 3개가 모두 빠지면 메트릭 검사가 정상이어도 요청이 발행되지 않으므로 워커의 구독 토픽과 함께 검사한다. `--benchmark-progress`는 기존 처리 위치와 지연 로그를 유지한다.
+
+`provide-prometheus-client`는 권한 상승을 차단하고 `python -B`로 라이브러리를 공유 볼륨에 복사한다. 컨슈머는 복사본을 읽기 전용으로 마운트하고 `apply-metrics` 포트(9110)의 `/metrics`로 준비 상태를 확인한다. 전환 전에는 운영과 실행 인자, 초기화 명령 문자열, 마운트 순서를 대조한다.
+
 로컬 검사는 아래 명령으로 실행한다. 실제 실행 상태와 코드 마운트 내용은 확인하지 않는다.
 
 ~~~text
