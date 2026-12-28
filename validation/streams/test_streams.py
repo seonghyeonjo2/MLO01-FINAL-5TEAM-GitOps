@@ -27,6 +27,10 @@ def pod(obj):
     return obj['spec']['template']['spec']
 
 
+def legacy(spec):
+    return ':data06-sha-38d0e69@' in spec['containers'][0]['image']
+
+
 class StreamMigration(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -50,7 +54,7 @@ class StreamMigration(unittest.TestCase):
         self.assertEqual(consumer['containers'][0]['image'], watcher['containers'][0]['image'])
         self.assertEqual(redis['redis-recovery-watcher']['spec']['replicas'], 1)
         for spec, role, modules in (
-            (consumer, 'data06', {'redis_kafka.py'}),
+            (consumer, 'data06', {'redis_kafka.py'} if legacy(consumer) else set()),
             (driver, 'spark-stream', {'refined.py', 'delta_memory.py', 'feature_history.py'}),
         ):
             c, = spec['containers']
@@ -136,9 +140,15 @@ class StreamMigration(unittest.TestCase):
                     guard.check(app, doc, current, {}, [], state, 'test',
                                 pod(doc)['containers'][0]['image'], 'before')
 
-    def test_only_images_change(self):
+    def test_image_promotion_removes_only_consumer_code(self):
         before = {app: render(self.root, app) for app in APPS}
         files = gitops_main.update(self.root, self.apps)
+        old = pod(before['redis-consumer']['redis-consumer'])
+        if legacy(old):
+            files.remove('apps/redis-consumer/kustomization.yaml')
+            c, = old['containers']
+            c['volumeMounts'] = [m for m in c['volumeMounts'] if m['name'] != 'redis-users']
+            old['volumes'] = [v for v in old['volumes'] if v['name'] != 'redis-users']
         self.assertEqual(set(files), {'apps/redis-consumer/deployment.yaml',
                                      'apps/redis-consumer/recovery-watcher.yaml',
                                      'apps/spark/decision.yaml',
@@ -154,6 +164,54 @@ class StreamMigration(unittest.TestCase):
                     var, = [e for e in container['env'] if e['name'] == key]
                     var['value'] = image
             self.assertEqual(docs, render(self.root, app))
+
+    def test_redis_rejects_unreviewed_patch_or_old_digest(self):
+        app = 'redis-consumer'
+        folder = self.root / 'apps' / app
+        spec = pod(render(self.root, app)[app])
+        if not legacy(spec):
+            return
+        apps = {app: deepcopy(self.apps[app])}
+        image = spec['containers'][0]['image']
+        original = {p: p.read_bytes() for p in folder.glob('*.yaml')}
+        apps[app]['images'][app] = image.replace('38d0e69', '123abcd')
+        with self.assertRaises(ValueError):
+            gitops_main.update(self.root, apps)
+        self.assertEqual(original, {p: p.read_bytes() for p in original})
+        entry = folder / 'kustomization.yaml'
+        entry.write_bytes(original[entry].replace(b'readOnly: true', b'readOnly: false'))
+        with self.assertRaises(ValueError):
+            gitops_main.update(self.root, {app: self.apps[app]})
+
+    def test_redis_rollback_restores_pair(self):
+        before = render(self.root, 'redis-consumer')
+        apps = {'redis-consumer': self.apps['redis-consumer']}
+        # Disposable fixture, no remote and no hooks. Exercise the real GitOps tree restoration.
+        git = gitops_main.git
+        git(self.root, 'init', '-q')
+        git(self.root, 'config', 'core.autocrlf', 'false')
+        git(self.root, 'add', '--', 'apps/redis-consumer')
+        git(self.root, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '-qm', 'fixture')
+        base = git(self.root, 'rev-parse', 'HEAD')
+        if pod(before['redis-consumer'])['containers'][0]['image'] == apps['redis-consumer']['images']['redis-consumer']:
+            self.assertEqual(gitops_main.commit(self.root, apps, 'a'*40), base)
+            # A repeated receipt is a no-op, so exercise rollback with a distinct synthetic release.
+            next_release = receipt('redis-consumer', sha='d'*40)
+            next_release['gitops_revision'] = 'b'*40
+            plan = release.preview(release.build_plan(next_release, streams=True, feedback=False,
+                                                       profile='spark-nov-full'))
+            apps = {'redis-consumer': plan['applications']['redis-consumer']}
+        failed = gitops_main.commit(self.root, apps, 'a'*40)
+        self.assertNotEqual(failed, base)
+        changed = render(self.root, 'redis-consumer')
+        self.assertFalse(any(v['name'] == 'redis-users' for v in pod(changed['redis-consumer'])['volumes']))
+        self.assertNotIn('apps/redis-consumer/kustomization.yaml', gitops_main.update(self.root, apps))
+        restored = gitops_main.revert_commit(self.root, base, failed)
+        self.assertEqual(git(self.root, 'rev-parse', restored + '^{tree}'),
+                         git(self.root, 'rev-parse', base + '^{tree}'))
+        git(self.root, 'checkout', '-q', '--detach', restored)
+        self.assertEqual(render(self.root, 'redis-consumer'), before)
 
     def test_running_stream_guard(self):
         states = []

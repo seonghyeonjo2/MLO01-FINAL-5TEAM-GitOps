@@ -94,10 +94,6 @@ spec:
         volumeMounts:
         - name: state
           mountPath: /state
-        - name: redis-users
-          mountPath: /opt/data06/redis_kafka.py
-          subPath: redis_kafka.py
-          readOnly: true
         - name: metrics-library
           mountPath: /opt/data06/prometheus_client
           subPath: prometheus_client
@@ -114,9 +110,6 @@ spec:
       volumes:
       - name: state
         emptyDir: {}
-      - name: redis-users
-        configMap:
-          name: nov-full-redis-writes-e8a80e59a2
       - name: metrics-library
         emptyDir: {}
       initContainers:

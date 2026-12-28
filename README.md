@@ -31,14 +31,14 @@ python -B validation/ownership/test_sources.py <엔코아_저장소_경로>
 ### 외부 실행 코드 확인 (11-74)
 
 `externalConfigMaps.runtimeMounts`의 4개 ConfigMap을 기존처럼 외부에서 관리한다.
-프론트 Django는 `replay_clock.py`, Redis 컨슈머는 `redis_kafka.py`, Delta 드라이버는
+프론트 Django는 `replay_clock.py`, 이전 Redis 컨슈머는 `redis_kafka.py`, Delta 드라이버는
 `refined.py`, `delta_memory.py`, `feature_history.py`를 파일 단위로 읽는다.
 Redis 복구 워커는 `/opt/redis-recovery` 전체를 마운트하므로 `verify-saved-restart.py`와
 `partitioned_restart.py`를 함께 확인한다. 마운트 경로와 대상 컨테이너, 읽기 전용 여부를 검사한다.
 
 로컬 소유권 검사가 성공해도 외부 코드의 내용은 확인되지 않는다. 전환 전 엔코아에서 앱별
-`--runtime-hashes`로 대조한다. Redis 복구 워커의 `partitioned_restart.py`는 대응 개발 원본과
-승인된 해시가 없어 전환 보류 대상이다. 검증되지 않은 파일로 교체하거나 마운트를 제거하지 않는다.
+`--runtime-hashes`로 대조한다. Redis 복구 워커의 두 파일은 엔코아 #338의 #211 사본과 고정 해시를 대조한다.
+검증되지 않은 파일로 교체하거나 복구 워커의 마운트를 제거하지 않는다.
 기존 소비 위치, 체크포인트, 실행 ID를 유지한다. 관련 이미지에 같은 파일이 내장됐는지는 별도 검증한다.
 
 ## 프론트와 추천 API 설정
@@ -82,7 +82,14 @@ GitOps에서 두 워커는 각각 파드 1개와 `Recreate`, 종료 유예 90초
 
 2026-12-20 17:56 KST에 저장한 관측값과 초기 이관본을 대조했다. Redis 컨슈머 3개와 복구 감시 워커 1개의 data06 digest는 1712f3a3f306, Delta 드라이버 1개의 spark-stream digest는 d1ac1ad15932로 시작한다. Delta 실행기는 드라이버의 DELTA_IMAGE를 참조한다. 실행기 자체의 실행 기록은 이 대조에 포함하지 않았다.
 
-기존 이미지의 코드를 그대로 신뢰할 근거가 부족해 redis_kafka.py 및 Delta의 refined.py, delta_memory.py, feature_history.py 마운트를 유지한다. Redis 복구 도구와 Prometheus 보조 이미지도 유지한다. 마운트 파일과 CI 소스가 다르면 교체를 중지한다. 변경이 필요한 경우 검증된 내장 코드와 복구 경로를 확보한 뒤 별도 전환한다.
+Redis는 반드시 `apps/redis-consumer` 단위로 렌더링한다. 단독 deployment.yaml 적용은 금지한다.
+기존 `38d0e69`에서는 kustomization.yaml의 한시적 패치가 기존 코드 마운트를 복원한다.
+엔코아 #338의 전환 검사 지원 버전을 먼저 준비한다. 승인된 새 data06 이미지로 처음 교체할 때
+컨슈머와 복구 워커의 digest 변경 및 패치 제거를 같은 Git 변경으로 기록한다.
+새 컨슈머는 이미지의 `redis_kafka.py`와 `replay_policy.py`를 사용한다.
+외부 ConfigMap은 복구용으로 목록에 남기고 내용과 이름을 보존한다. 이전 버전으로 복구할 때는
+기존 이미지와 패치를 함께 복원한다. 복구 원본 해시나 그룹·소비 위치가 다르면 자동 복구를 중지한다.
+복구 워커의 두 파일, Prometheus 보조 이미지와 Delta 코드 마운트는 그대로 유지한다.
 
 nov-full-20261212-run은 기존 실행 설정의 참조다. 현재 재생 여부나 새 시험 ID로 해석하지 않는다. 실행 ID와 토픽, 그룹별 오프셋, delta-storage의 체크포인트 경로와 delta-state PVC는 이미지 교체로 바꾸지 않는다. live-redis-consumer는 별도 대상이다.
 

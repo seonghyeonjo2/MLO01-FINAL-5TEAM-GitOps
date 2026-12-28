@@ -30,8 +30,13 @@ class Sources(unittest.TestCase):
             raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT / rules["applications"][app])])
             rendered[app] = list(yaml.safe_load_all(raw))
         required = runtime["bindings"](rendered, rules)
-        self.assertEqual({name for _, name, _ in required}, set(rules["externalConfigMaps"]["runtimeMounts"]))
-        self.assertEqual(sum(map(len, required.values())), 7)
+        expected = set(rules["externalConfigMaps"]["runtimeMounts"])
+        consumer, = [d for d in rendered["redis-consumer"] if d["metadata"]["name"] == "redis-consumer"]
+        native = runtime["redis_mode"](consumer["spec"]["template"]["spec"]) == "image"
+        if native:
+            expected.remove(runtime["MOUNTS"]["redis-consumer"].config)
+        self.assertEqual({name for _, name, _ in required}, expected)
+        self.assertEqual(sum(map(len, required.values())), 6 if native else 7)
         self.assertIn({"verify-saved-restart.py", "partitioned_restart.py"}, required.values())
         bad = deepcopy(rules)
         bad["externalConfigMaps"]["runtimeMounts"].pop()
@@ -43,6 +48,8 @@ class Sources(unittest.TestCase):
                     continue
                 copy = deepcopy(doc)
                 pod = copy["spec"]["template"]["spec"]
+                if native and doc is consumer:
+                    pod["containers"][0]["volumeMounts"].append(dict(name="bad", mountPath="/opt/data06"))
                 for volume in pod["volumes"]:
                     if volume.get("configMap", {}).get("name") in rules["externalConfigMaps"]["runtimeMounts"]:
                         volume["configMap"]["optional"] = True
