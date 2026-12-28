@@ -18,6 +18,31 @@ replay_automation.py(c000d9e), rustfs_d_backup_daily.py(968c0e7)이다.
 추가 파일은 common_model_retraining_283_1218.py, replay_automation_283_1218.py,
 training-worker-283.yaml이다. 일부 파일만으로 ConfigMap을 다시 만들지 않는다.
 
+## 11-72 전환 전 확인 순서
+
+11-68 점검 당시 공통 재학습과 재생 자동화 DAG, 실행기, 학습 출력 경로가 배포 원본과 달랐다.
+당시 Airflow Application에 남은 패치 6개와 #279 시험 설정은 담당자 확인 전까지 유지한다.
+아래 확인은 로컬 비교이며 실제 전환과 작업 재시작은 별도 승인 대상이다.
+
+1. 검토할 엔코아 커밋과 일반 DAG 세 파일을 대조한다. 본체와 학습 파드는 외부
+   `airflow-dag`의 #283 파일 네 개와 일반 DAG를 함께 읽는다. 일 배치 제어 파드에는
+   `replay_automation.py`만 연결한다. #279 전용 볼륨, 환경변수 참조, 다중 네임스페이스 설정이 남아 있으면 전환을 보류한다.
+2. 기본 실행기는 `airflow-executor/pod_template_file.yaml`의 학습 이미지를 쓴다.
+   `airflow-worker-release`의 digest와 전체 커밋을 학습 파드와 대조한다.
+   `close_day`는 별도 `airflow-task-release/daily-task.yaml`을 쓴다.
+   스케줄러의 선택적 마운트는 최초 준비용이다. 실제 ConfigMap 등록과 이 두 경로의 검증이 끝나야 전환할 수 있다.
+3. 기존 리허설의 재시도와 #283 작업 종료를 확인한 뒤 일반 출력 경로를 대조한다.
+   실행기에서 DAG 볼륨 외의 이미지·환경변수·PVC 차이는 별도 검토한다. 기존 결과는 이동하지 않는다.
+4. 아래 실행별 설정 검사로 외부 `airflow-training`을 확인한다. 재생 ID, 첫 UTC 마감, 재생 시간 간격은
+   매 실행에 맞춰 함께 준비한다. 재생기와 일 배치에서 쓰는 실행 ID는 소문자 영문·숫자·하이픈으로 구성한 1~63자이며
+   양끝 하이픈과 예약어 `base`, `current`는 허용하지 않는다. 학습 설정에서 실행기 종류나 템플릿 경로를
+   덮어쓰거나 다중 네임스페이스를 지정하면 전환을 보류한다. 누락을 기본값으로 채우거나 실행별 값을 이 저장소에 기록하지 않는다.
+
+```text
+python -B validation/airflow-ml/test_alignment.py <엔코아_저장소_경로>
+python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json
+```
+
 ## 학습 이미지 교체 사전 검사
 
 앱의 kustomization.yaml이 [교체 컴포넌트](components/airflow-ml/kustomization.yaml)를
