@@ -17,7 +17,7 @@ python -B validation/job-templates/test_templates.py <엔코아-저장소-경로
 
 두 번째 명령은 ConfigMap 이름별 data 사전만 입력받는다. pipeline-config의
 KAFKA_BOOTSTRAP_SERVERS, redis-consumer-run과 nov-full-20261212-run 양쪽의
-RUN_ID, ACTION_TOPIC, REFINED_TOPIC, DATA06_REPLAY_SPEED만 사용한다.
+RUN_ID, ACTION_TOPIC, REFINED_TOPIC, DATA06_REPLAY_SPEED와 airflow-training의 REPLAY_RUN_ID를 사용한다.
 입력 파일과 Secret은 커밋하지 않는다. 이 검사는 별도 로컬 절차이며 실행기에 내장되지 않았다.
 
 ## 로컬 검사 범위
@@ -85,3 +85,30 @@ delta-storage는 계속 필요하다. 이미지 변경만으로 기존 실행기
 
 로컬 목록은 운영 증빙을 대신하지 않는다. 실제 입력 파일 내용, ConfigMap 코드 해시, PVC 접근 권한,
 제어 서버의 실행 옵션 및 실행 ID는 전환 전에 별도로 확인한다. 원본 리소스 덤프와 비밀값은 넣지 않는다.
+
+## 11-73 실행 ID와 외부 설정 일치 조건
+
+`--inputs`는 공개 필드만 모은 로컬 파일이다. 정상 입력은 아래 네 항목을 모두 포함한다.
+`--run-id`에는 다음 실행에 승인된 ID를 전달한다. 이전 실행 ID를 자동 선택하지 않는다.
+
+| 설정 | 필수 필드 | 대조 기준 |
+| --- | --- | --- |
+| redis-consumer-run | RUN_ID, ACTION_TOPIC, REFINED_TOPIC, DATA06_REPLAY_SPEED | 재생기에서 읽는 값 |
+| nov-full-20261212-run | 위와 같은 네 키 | 컨슈머가 참조하는 값과 재생기 설정이 모두 일치 |
+| airflow-training | REPLAY_RUN_ID | 승인 ID 및 양쪽 RUN_ID와 일치 |
+| pipeline-config | KAFKA_BOOTSTRAP_SERVERS | GitOps redis-consumer 렌더링 결과와 호스트·포트 집합이 일치 |
+
+ID는 영문 소문자·숫자로 시작하고 끝나며 중간에 하이픈을 쓸 수 있다. 최대 63자이며
+`base`, `current`는 쓸 수 없다. 입력 YAML의 중복 키, 설정 누락, 게시용 Secret의 참조 누락,
+일 배치 템플릿에 미리 고정한 실행 ID를 거부한다. 일 배치의 RUN_ID는 세 단계에서 모두
+`day-close.team5.io/run-id` 파드 주석을 읽는다. 실행기가 새 Job을 구성할 때 주입한다.
+
+`--evidence`에 앞 절의 외부 리소스 목록을 JSON으로 전달하면 엔코아
+`gitops_cutover.py`의 `--job-evidence`에도 같은 파일을 사용할 수 있다.
+증빙의 replay_run_id만 일치하고 실제 설정이 없으면 통과하지 않는다. GitOps 검사는
+저장소의 컨슈머를, 전환 검사는 조회한 컨슈머를 기준으로 한다. Jenkins CD는 게시·복구 전에
+대상 리소스 키를 다시 조회한다. Secret의 키 이름만 제공하고 값은 기록하지 않는다.
+
+실행 ID 불일치나 누락된 외부 설정을 발견하면 전환을 보류한다. 확인할 항목은 승인할 다음 실행,
+해당 입력 파일과 체크포인트, Kafka 연결, 게시 권한, 실행기의 템플릿 사용 여부다.
+실행 중인 Job이나 이전 ID에 맞춰 GitOps 원본을 덮어쓰지 않는다.
