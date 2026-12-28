@@ -16,7 +16,8 @@ MLO01 FINAL 5TEAM의 Kubernetes 배포 전용 GitOps 저장소입니다. Jenkins
 externalConfigMaps는 Kubernetes, Airflow, 파이프라인 및 기존 코드 마운트가 공급하는 참조다.
 해당 내용과 Secret은 이 저장소에 복사하지 않는다. 외부 리소스의 존재·값은 이 검사로 판정하지 않는다.
 
-저장소 루트에서 PyYAML, kubectl과 엔코아 로컬 체크아웃으로 다음을 실행한다.
+저장소 루트에서 PyYAML, kubectl과 11-74 검사가 포함된 신뢰하는 엔코아 체크아웃으로 다음을 실행한다.
+소유권 검사는 엔코아의 `infra/srcs/kubernetes/ci-cd/argocd/runtime_code.py`에서 검사 규칙을 읽어 실행한다.
 
 ~~~text
 python -B validation/ownership/verify.py <엔코아_저장소_경로>
@@ -26,6 +27,19 @@ python -B validation/ownership/test_sources.py <엔코아_저장소_경로>
 검사는 kubectl kustomize로만 렌더링한다. 앱 간 중복, 잘못된 원본, 누락·미등록 ConfigMap 참조를 차단한다.
 최초 airflow-task-release 승인 이미지가 없으면 기본 검사는 실패한다. --allow-unseeded는 현황 파악 전용이다.
 시험은 임시 복사본에만 가상 이미지로 초기화한다. 설정 변경만으로 Jenkins 이미지 게시를 요청하지 않는다.
+
+### 외부 실행 코드 확인 (11-74)
+
+`externalConfigMaps.runtimeMounts`의 4개 ConfigMap을 기존처럼 외부에서 관리한다.
+프론트 Django는 `replay_clock.py`, Redis 컨슈머는 `redis_kafka.py`, Delta 드라이버는
+`refined.py`, `delta_memory.py`, `feature_history.py`를 파일 단위로 읽는다.
+Redis 복구 워커는 `/opt/redis-recovery` 전체를 마운트하므로 `verify-saved-restart.py`와
+`partitioned_restart.py`를 함께 확인한다. 마운트 경로와 대상 컨테이너, 읽기 전용 여부를 검사한다.
+
+로컬 소유권 검사가 성공해도 외부 코드의 내용은 확인되지 않는다. 전환 전 엔코아에서 앱별
+`--runtime-hashes`로 대조한다. Redis 복구 워커의 `partitioned_restart.py`는 대응 개발 원본과
+승인된 해시가 없어 전환 보류 대상이다. 검증되지 않은 파일로 교체하거나 마운트를 제거하지 않는다.
+기존 소비 위치, 체크포인트, 실행 ID를 유지한다. 관련 이미지에 같은 파일이 내장됐는지는 별도 검증한다.
 
 ## 프론트와 추천 API 설정
 
