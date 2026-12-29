@@ -301,6 +301,28 @@ class Templates(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Invalid image"):
                         release(name, Path(tmp))
 
+    def test_unsafe_job_overrides(self):
+        for name, data in self.current.items():
+            for change in ("parallelism", "completions", "token", "command", "mount"):
+                with self.subTest(name=name, change=change):
+                    job = yaml.safe_load(data["job.yaml"])
+                    spec = job["spec"]
+                    pod = spec["template"]["spec"]
+                    stage = (pod.get("initContainers") or pod["containers"])[0]
+                    if change == "token":
+                        pod["automountServiceAccountToken"] = True
+                    elif change == "command":
+                        stage["args"][-1] = "publish"
+                    elif change == "mount":
+                        stage["volumeMounts"][0]["mountPath"] = "/other"
+                    else:
+                        spec[change] = 2
+                    cm = dict(apiVersion="v1", kind="ConfigMap", metadata={"name": name + "-template"},
+                              data={"image": data["image"], "job.yaml": yaml.safe_dump(job)})
+                    with patch("verify.subprocess.check_output", return_value=yaml.safe_dump(cm)):
+                        with self.assertRaises(ValueError):
+                            release(name)
+
     def test_misplaced_init_stage(self):
         data = self.current["day-close"]
         job = yaml.safe_load(data["job.yaml"])

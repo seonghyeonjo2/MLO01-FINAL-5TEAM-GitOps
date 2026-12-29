@@ -29,7 +29,7 @@ def release(name, apps=APPS):
     require(set(data) == {"image", "job.yaml"}, "Unexpected release data")
     require(re.fullmatch("seonghyeonjo2/final-project:" + ROLES[name]
                          + r"@sha256:[0-9a-f]{64}", data["image"]), "Invalid image")
-    job = yaml.safe_load(data["job.yaml"])
+    job = inventory(data["job.yaml"])
     pod = job["spec"]["template"]["spec"]
     stages = pod.get("initContainers", []) + pod["containers"]
     init, final = ([], "producer") if name == "replay" else (["quality", "rank"], "publish")
@@ -38,6 +38,7 @@ def release(name, apps=APPS):
             and [c["name"] for c in pod.get("initContainers", [])] == init
             and [c["name"] for c in pod["containers"]] == [final]
             and all(c["image"] == data["image"] for c in stages), "Unexpected Job template")
+    check_execution(name, job)
     check_bindings(name, job["spec"]["template"])
     return data
 
@@ -77,6 +78,30 @@ def consumer_brokers():
     return entry["value"]
 
 
+def check_execution(name, job):
+    spec = job["spec"]
+    pod = spec["template"]["spec"]
+    require(all(spec.get(key, 1) == 1 for key in ("parallelism", "completions"))
+            and not spec.get("suspend") and pod.get("automountServiceAccountToken") is False,
+            "Unsafe Job execution policy")
+    if name == "replay":
+        producer, = pod["containers"]
+        require(producer.get("command") == ["python3", "-u", "-m", "reco.replay_parquet"]
+                and producer.get("args") == [
+                    "/input/events.parquet", "--kafka-bootstrap", "$(KAFKA_BOOTSTRAP_SERVERS)",
+                    "--kafka-topic", "$(ACTION_TOPIC)", "--kafka-user-key", "--kafka-in-flight", "256"],
+                "Unexpected replay command")
+        return
+    state, = [v for v in pod["volumes"] if v["name"] == "state"]
+    require(state.get("persistentVolumeClaim") == {"claimName": "delta-state"}, "Unexpected batch PVC")
+    for stage in pod["initContainers"] + pod["containers"]:
+        require(not stage.get("command") and not stage.get("restartPolicy")
+                and stage.get("args") == ["python3", "/opt/data09/run.py", stage["name"]],
+                "Unexpected batch command")
+        mounts = [m for m in stage["volumeMounts"] if m["name"] == "state" or m["mountPath"] == "/state"]
+        require(mounts == [{"name": "state", "mountPath": "/state"}], "Unexpected batch state mount")
+
+
 def check_bindings(name, template):
     pod = template["spec"]
     if name == "replay":
@@ -88,7 +113,8 @@ def check_bindings(name, template):
                         for k, v in expected.items()), "Unexpected replay input source")
         mount, = [m for m in producer["volumeMounts"] if m["name"] == "source"]
         volume, = [v for v in pod["volumes"] if v["name"] == "source"]
-        require(mount.get("readOnly") is True and mount.get("subPathExpr") == "releases/$(RUN_ID)/workload.parquet"
+        require(mount.get("readOnly") is True and mount.get("mountPath") == "/input/events.parquet"
+                and mount.get("subPathExpr") == "releases/$(RUN_ID)/workload.parquet"
                 and volume.get("persistentVolumeClaim") == dict(claimName="delta-state", readOnly=True),
                 "Unexpected replay workload source")
         return

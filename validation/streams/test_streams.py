@@ -145,6 +145,23 @@ class StreamMigration(unittest.TestCase):
                     self.assertIn({'key': 'kubernetes.io/hostname', 'operator': 'NotIn',
                                    'values': ['k8s-02']}, term['matchExpressions'])
 
+    def test_worker_release_rejects_unsafe_termination(self):
+        for app in ('cart-worker', 'conversion-request-worker'):
+            spec = render(ROOT, app)[app]['spec']
+            worker, = spec['template']['spec']['containers']
+            self.assertEqual(worker['name'], worker_drain.WORKERS[app])
+            expected = (['python', 'manage.py', 'run_cart_worker'] if app == 'cart-worker'
+                        else ['python', '-u', '/app/conversion_request_worker.py'])
+            self.assertEqual(worker['command'], expected)
+            for change in ({'replicas': 2}, {'paused': True}, {'strategy': {'type': 'RollingUpdate'}}):
+                with self.subTest(app=app, change=change), self.assertRaises(RuntimeError):
+                    worker_drain.check_spec({**spec, **change})
+            spec['template']['spec']['terminationGracePeriodSeconds'] = 30
+            with patch.object(gitops_main.operator_cd, 'legacy_guard'), patch.object(
+                    gitops_main.policy_checks, 'rendered', return_value=spec):
+                with self.assertRaisesRegex(RuntimeError, 'unsafe worker grace period'):
+                    gitops_main.capture_baseline(None, None, [app], 'fixture', {app})
+
     def test_replay_driver_resources(self):
         for app, name in DRIVERS.items():
             with self.subTest(app=app):
