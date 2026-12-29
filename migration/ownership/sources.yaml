@@ -27,7 +27,7 @@ configMaps:
 
 externalConfigMaps:
   kubernetes: [kube-root-ca.crt]
-  airflow: [airflow-dag, airflow-training]
+  airflow: [airflow-dag, airflow-training, trial-279-dag-source, trial-279-templates]
   pipeline: [pipeline-config, redis-consumer-run, nov-full-20261212-run, delta-storage, spark-streaming-resources]
   runtimeMounts:
     - screen-live-clock-0756393dad8d

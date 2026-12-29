@@ -141,10 +141,24 @@ spec:
         - --benchmark-progress
         - --decision-changelog
         env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+              apiVersion: v1
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+              apiVersion: v1
         - name: SPARK_IMAGE
           value: &sparkImage seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8
         - name: KAFKA_BOOTSTRAP_SERVERS
           value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+        - name: DATA06_CHECKPOINT_ROOT
+          value: s3a://team5-shop-test/checkpoints/data08-crossvm
+        - name: HADOOP_CONF_DIR
+          value: /opt/hadoop/conf
         - name: RUN_ID
           valueFrom:
             configMapKeyRef:
@@ -175,20 +189,6 @@ spec:
             configMapKeyRef:
               key: DATA06_STARTING_OFFSETS_JSON
               name: nov-full-20261212-run
-        - name: POD_NAMESPACE
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.namespace
-              apiVersion: v1
-        - name: POD_NAME
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.name
-              apiVersion: v1
-        - name: DATA06_CHECKPOINT_ROOT
-          value: s3a://team5-shop-test/checkpoints/data08-crossvm
-        - name: HADOOP_CONF_DIR
-          value: /opt/hadoop/conf
         image: *sparkImage
         imagePullPolicy: IfNotPresent
         name: driver

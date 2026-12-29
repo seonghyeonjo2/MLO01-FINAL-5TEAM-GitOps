@@ -214,6 +214,9 @@ class Alignment(unittest.TestCase):
         docs = deepcopy(self.app)
         for name, data in (("airflow-dag", external), ("airflow-training", training), (TASK, self.task)):
             docs.append(dict(kind="ConfigMap", metadata=dict(name=name), data=data))
+        from verify import TRIAL_DAGS, TRIAL_FILES
+        for name, keys in (("trial-279-dag-source", TRIAL_DAGS), ("trial-279-templates", TRIAL_FILES)):
+            docs.append(dict(kind="ConfigMap", metadata=dict(name=name), data=dict.fromkeys(keys, "external")))
         live = {"kind": "List", "items": docs}
 
         def issues():
@@ -226,16 +229,28 @@ class Alignment(unittest.TestCase):
                 self.assertIn("airflow.missing." + key, issues())
                 external[key] = saved
 
+        for doc in docs[-2:]:
+            key = next(iter(doc["data"]))
+            saved = doc["data"].pop(key)
+            self.assertIn("airflow.missing." + key, issues())
+            doc["data"][key] = saved
         pod = deployment(docs)
         scheduler, = [c for c in pod["containers"] if c["name"] == "scheduler"]
         dags, = [v for v in pod["volumes"] if v["name"] == "dags"]
-        dags["projected"]["sources"].append({"configMap": {"name": "trial-279-dag-source"}})
-        pod["volumes"].append(dict(name="trial-279-templates", configMap=dict(name="trial-279-templates")))
-        scheduler["volumeMounts"].append(dict(name="trial-279-templates", mountPath="/opt/ml279/templates",
-                                              readOnly=True))
+        # Actual pre-cutover scheduler projects both entire external ConfigMaps.
+        dags["projected"] = {"defaultMode": 420, "sources": [
+            {"configMap": {"name": "airflow-dag"}}, {"configMap": {"name": "trial-279-dag-source"}}]}
+        template, = [v for v in pod["volumes"] if v["name"] == "trial-279-templates"]
+        template["configMap"] = {"defaultMode": 420, "name": "trial-279-templates"}
+        external.update(self.maps["airflow-managed-dags"])
+        self.assertEqual(set(issues()), {"airflow.projection.dags"})
+        external["common_model_retraining.py"] = "stale"
+        self.assertIn("airflow.dag-content.common_model_retraining.py", issues())
+        external.update(self.maps["airflow-managed-dags"])
         mode = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
-        scheduler.setdefault("env", []).extend([dict(name=mode, value="True"),
-                                               dict(name=mode + "_NAMESPACE_LIST", value="default,fixture")])
+        flags = [e for e in scheduler["env"] if e["name"] == mode + "_NAMESPACE_LIST"]
+        self.assertEqual(len(flags), 1)
+        flags[0]["value"] = "default,fixture"
         before = deepcopy(live)
         self.assertTrue({"airflow.trial-279-templates", "airflow.trial-279-dag-source",
                          "airflow.trial-279-namespaces"}.issubset(issues()))
@@ -263,7 +278,8 @@ class Alignment(unittest.TestCase):
 
     def test_external_dags(self):
         rules = yaml.safe_load((ROOT / "migration/ownership/sources.yaml").read_bytes())
-        self.assertCountEqual(rules["externalConfigMaps"]["airflow"], ["airflow-dag", "airflow-training"])
+        self.assertCountEqual(rules["externalConfigMaps"]["airflow"], ["airflow-dag", "airflow-training",
+                                                              "trial-279-dag-source", "trial-279-templates"])
         self.assertFalse({"airflow-dag", "airflow-training"} & self.maps.keys())
         dags = self.maps["airflow-managed-dags"]
         self.assertEqual(set(dags), {"common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py"})

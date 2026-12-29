@@ -148,6 +148,28 @@ spec:
           value: *deltaImage
         - name: KAFKA_BOOTSTRAP_SERVERS
           value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+        - name: DATA06_BRONZE_DELTA_URI
+          valueFrom:
+            configMapKeyRef:
+              name: delta-storage
+              key: DATA06_BRONZE_DELTA_URI
+        - name: DATA06_SILVER_DELTA_URI
+          valueFrom:
+            configMapKeyRef:
+              name: delta-storage
+              key: DATA06_SILVER_DELTA_URI
+        - name: DATA06_GOLD_DELTA_URI
+          valueFrom:
+            configMapKeyRef:
+              name: delta-storage
+              key: DATA06_GOLD_DELTA_URI
+        - name: DATA06_CHECKPOINT_ROOT
+          valueFrom:
+            configMapKeyRef:
+              name: delta-storage
+              key: DATA06_CHECKPOINT_ROOT
+        - name: HADOOP_CONF_DIR
+          value: /opt/hadoop/conf
         - name: RUN_ID
           valueFrom:
             configMapKeyRef:
@@ -178,43 +200,21 @@ spec:
             configMapKeyRef:
               key: DATA06_STARTING_OFFSETS_JSON
               name: nov-full-20261212-run
-        - name: DATA06_BRONZE_DELTA_URI
-          valueFrom:
-            configMapKeyRef:
-              name: delta-storage
-              key: DATA06_BRONZE_DELTA_URI
-        - name: DATA06_SILVER_DELTA_URI
-          valueFrom:
-            configMapKeyRef:
-              name: delta-storage
-              key: DATA06_SILVER_DELTA_URI
-        - name: DATA06_GOLD_DELTA_URI
-          valueFrom:
-            configMapKeyRef:
-              name: delta-storage
-              key: DATA06_GOLD_DELTA_URI
-        - name: DATA06_CHECKPOINT_ROOT
-          valueFrom:
-            configMapKeyRef:
-              name: delta-storage
-              key: DATA06_CHECKPOINT_ROOT
-        - name: HADOOP_CONF_DIR
-          value: /opt/hadoop/conf
-        - name: DATA06_DELTA_BOUNDED_HISTORY_COLLECT
-          value: '1'
-        - name: DATA06_DELTA_BROADCAST_SESSION_KEYS
-          value: '1'
         - name: DATA06_DELTA_CACHE_RELEASE_BATCHES
           value: '2'
-        - name: DATA06_DELTA_EVENT_ID_PRUNING
+        - name: DATA06_DELTA_BROADCAST_SESSION_KEYS
+          value: '1'
+        - name: DATA06_DELTA_BOUNDED_HISTORY_COLLECT
           value: '1'
         - name: DATA06_DELTA_HISTORY_MAX_ROWS
           value: '64000'
-        - name: DATA06_DELTA_RECENT_HISTORY_FILTER
-          value: '1'
         - name: DATA06_DELTA_SCHEDULER_METRICS
           value: '1'
         - name: DATA06_DELTA_STATIC_HISTORY_FILTER
+          value: '1'
+        - name: DATA06_DELTA_EVENT_ID_PRUNING
+          value: '1'
+        - name: DATA06_DELTA_RECENT_HISTORY_FILTER
           value: '1'
         resources:
           limits:

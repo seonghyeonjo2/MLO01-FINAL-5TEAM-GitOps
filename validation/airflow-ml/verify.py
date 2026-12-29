@@ -86,6 +86,29 @@ def verify(inputs, app=APP, *, migrate_root=False):
     return rendered
 
 
+TRIAL_DAGS = ("saved_recommendation_review_trial_279.py", "trial_dag.py")
+TRIAL_FILES = ("apply.yaml", "register.yaml", "work.yaml")
+TRIAL_VOLUME = "trial-279-templates"
+TRIAL_PATH = "/opt/ml279/templates"
+
+
+def check_trial(pod, container, multi):
+    scheduler = container["name"] == "scheduler"
+    flags = [e for e in container.get("env", []) if e["name"].startswith(multi)]
+    expected = [{"name": multi, "value": "True"},
+                {"name": multi + "_NAMESPACE_LIST", "value": "default,ml-trial-279"}]
+    require(flags == (expected if scheduler else []), "Unexpected trial namespaces")
+    mounts = [m for m in container.get("volumeMounts", [])
+              if m["name"] == TRIAL_VOLUME or m["mountPath"] == TRIAL_PATH]
+    mount = {"name": TRIAL_VOLUME, "mountPath": TRIAL_PATH, "readOnly": True}
+    require(mounts == ([mount] if scheduler else []), "Unexpected trial mount")
+    if scheduler:
+        refs = [v for v in pod["volumes"] if v["name"] == TRIAL_VOLUME]
+        files = [{"key": k, "path": k} for k in TRIAL_FILES]
+        require(refs == [{"name": TRIAL_VOLUME, "configMap": {"name": TRIAL_VOLUME, "items": files}}],
+                "Unexpected trial templates")
+
+
 def check_environment(pod, maps):
     control = "airflow-control-config"
     sources = [CONFIG, control, "airflow-training"]
@@ -100,8 +123,9 @@ def check_environment(pod, maps):
                 and not any(key.startswith(multi) for key in maps[name]), "Unexpected managed environment")
     for container in pod.get("initContainers", []) + pod["containers"]:
         require(container.get("envFrom") == expected, "Unexpected Airflow environment sources")
+        check_trial(pod, container, multi)
         for entry in container.get("env", []):
-            require(entry["name"] not in reserved and not entry["name"].startswith(multi),
+            require(entry["name"] not in reserved,
                     "Unexpected direct environment override")
 
 
@@ -138,6 +162,9 @@ def project_dags(spec, *, allow_legacy=True):
     managed = ("common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py")
     sources = [{"configMap": {"name": "airflow-dag", "items": [{"key": k, "path": k} for k in keys]}},
                {"configMap": {"name": "airflow-managed-dags", "items": [{"key": k, "path": k} for k in managed]}}]
+    if any(c["name"] == "scheduler" for c in spec["containers"]):
+        sources.append({"configMap": {"name": "trial-279-dag-source",
+                                      "items": [{"key": k, "path": k} for k in TRIAL_DAGS]}})
     if allow_legacy and volume.get("configMap") == {"name": "airflow-dag"}:
         del volume["configMap"]
         volume["projected"] = {"sources": sources}

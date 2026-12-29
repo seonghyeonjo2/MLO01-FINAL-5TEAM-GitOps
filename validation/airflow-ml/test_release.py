@@ -44,6 +44,10 @@ class ReleaseTest(unittest.TestCase):
         path = self.app / "components.yaml"
         original = path.read_bytes()
         for old, new in (
+            (b"default,ml-trial-279", b"default,other"),
+            (b"/opt/ml279/templates", b"/opt/wrong"),
+            (b"key: work.yaml", b"key: unapproved.yaml"),
+            (b"key: trial_dag.py", b"key: unapproved.py"),
             (b"training-worker-283.yaml", b"other.yaml"),
             (b"name: airflow-task-release", b"name: airflow-executor"),
             (b"/opt/airflow/executor/pod_template_file.yaml", b"/other.yaml"),
