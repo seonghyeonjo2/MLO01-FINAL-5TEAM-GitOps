@@ -48,7 +48,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:api-sha-fad9438@sha256:0b00d44e9572af857d3077be8890b737eccb22a98b65785b5325b3f87f305e5e
+          image: seonghyeonjo2/final-project:api-sha-5091f88@sha256:45ad8709086cd13c7cc22431391f55ebf6b2594361e90d1d11cfca9e4a198ec2
           ports:
             - name: http
               containerPort: 8000
