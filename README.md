@@ -97,6 +97,8 @@ Redis 컨슈머는 `libs.features.redis_purchase_inputs:calculate`로 입력 6�
 
 `provide-prometheus-client`는 권한 상승을 차단하고 `python -B`로 라이브러리를 공유 볼륨에 복사한다. 컨슈머는 복사본을 읽기 전용으로 마운트하고 `apply-metrics` 포트(9110)의 `/metrics`로 준비 상태를 확인한다. 전환 전에는 운영과 실행 인자, 초기화 명령 문자열, 마운트 순서를 대조한다.
 
+초기화 컨테이너에는 `metrics-library` 임시 볼륨만 연결하며 Redis 접속 정보나 실행 설정을 전달하지 않는다. 컨슈머는 Kafka에 기록된 소비 위치를 사용한다. 실행 ID, 입력 토픽, 시작 오프셋은 `nov-full-20261212-run`의 명시적 키 참조를 유지한다. `redis-consumer-run`에서 `DATA06_REDIS_GROUP_ID`를 추가로 지정하면 전환을 중단한다. 실행 인자·초기화 명령·마운트 순서가 달라도 이미지 교체를 중단하므로 설정 차이는 이미지 교체 전에 별도로 해소한다.
+
 로컬 검사는 아래 명령으로 실행한다. 실제 실행 상태와 코드 마운트 내용은 확인하지 않는다.
 
 ~~~text

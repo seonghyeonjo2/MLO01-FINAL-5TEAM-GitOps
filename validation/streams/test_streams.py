@@ -72,20 +72,36 @@ class StreamMigration(unittest.TestCase):
             self.assertTrue(all(m['readOnly'] and m['mountPath'] == '/opt/data06/' + m['subPath']
                                 for m in mounted))
 
+    def test_redis_startup_and_run_bindings(self):
+        spec = pod(render(self.root, 'redis-consumer')['redis-consumer'])
+        consumer, = spec['containers']
+        self.assertEqual(consumer['command'], ['python3', '-u', '/opt/data06/stream.py'])
+        self.assertEqual(consumer['args'], [
+            '--stage', 'redis', '--continuous', '--redis-direct', '--redis-direct-offsets', 'kafka',
+            '--kafka', '$(KAFKA_BOOTSTRAP_SERVERS)', '--run-id', '$(RUN_ID)',
+            '--topic', '$(ACTION_TOPIC)', '--refined-topic', '$(REFINED_TOPIC)',
+            '--prediction-topic', 'rec_conversion_request',
+            '--prediction-input-calculator', 'libs.features.redis_purchase_inputs:calculate',
+            '--prediction-input-version', 'sequence-input-v1', '--benchmark-progress',
+        ])
+        self.assertEqual(consumer['envFrom'], [{'configMapRef': {'name': 'redis-consumer-run'}}])
+        env = {entry['name']: entry for entry in consumer['env']}
+        self.assertEqual(len(env), len(consumer['env']))
+        self.assertNotIn('DATA06_REDIS_GROUP_ID', env)
+        for key in ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_STARTING_OFFSETS_JSON',
+                    'DATA06_REPLAY_SPEED', 'DATA06_DECISION_ID_RETENTION_SECONDS'):
+            self.assertEqual(env[key]['valueFrom'], {
+                'configMapKeyRef': {'name': 'nov-full-20261212-run', 'key': key}})
+        mounts = ['state', 'redis-users', 'metrics-library'] if legacy(spec) else ['state', 'metrics-library']
+        self.assertEqual([entry['name'] for entry in consumer['volumeMounts']], mounts)
+
     def test_redis_prediction_args_match_worker(self):
         consumer, = pod(render(self.root, 'redis-consumer')['redis-consumer'])['containers']
         worker, = pod(render(ROOT, 'conversion-request-worker')['conversion-request-worker'])['containers']
         topic, = [v['value'] for v in worker['env'] if v['name'] == 'CONVERSION_WORKER_TOPIC']
         self.assertEqual(topic, 'rec_conversion_request')
         args = consumer['args']
-        for flag, value in (
-            ('--prediction-topic', topic),
-            ('--prediction-input-calculator', 'libs.features.redis_purchase_inputs:calculate'),
-            ('--prediction-input-version', 'sequence-input-v1'),
-        ):
-            self.assertEqual(args.count(flag), 1, flag)
-            self.assertEqual(args[args.index(flag) + 1], value, flag)
-        self.assertEqual(args.count('--benchmark-progress'), 1)
+        self.assertEqual(args[args.index('--prediction-topic') + 1], topic)
 
     def test_redis_metrics_init(self):
         spec = pod(render(self.root, 'redis-consumer')['redis-consumer'])
@@ -97,9 +113,14 @@ class StreamMigration(unittest.TestCase):
         init, = spec['initContainers']
         self.assertEqual(init['name'], 'provide-prometheus-client')
         self.assertIs(init['securityContext']['allowPrivilegeEscalation'], False)
-        self.assertEqual(init['command'][:3], ['python', '-B', '-c'])
-        self.assertIn('copytree', init['command'][3])
-        self.assertIn('/shared/prometheus_client', init['command'][3])
+        self.assertEqual(init['command'], ['python', '-B', '-c', (
+            'import shutil\nfrom pathlib import Path\nimport prometheus_client\n'
+            'shutil.copytree(Path(prometheus_client.__file__).parent, '
+            '"/shared/prometheus_client", dirs_exist_ok=True)\n'
+        )])
+        for field in ('args', 'env', 'envFrom'):
+            self.assertFalse(init.get(field), field)
+        self.assertNotIn('volumeDevices', init)
         self.assertEqual(init['volumeMounts'], [{'name': 'metrics-library', 'mountPath': '/shared'}])
         volume, = [v for v in spec['volumes'] if v['name'] == 'metrics-library']
         self.assertIn('emptyDir', volume)
@@ -213,6 +234,20 @@ class StreamMigration(unittest.TestCase):
         git(self.root, 'checkout', '-q', '--detach', restored)
         self.assertEqual(render(self.root, 'redis-consumer'), before)
 
+    def check_redis_drift(self, args):
+        for field in ('init', 'mounts'):
+            stale = deepcopy(args['live'])
+            if field == 'init':
+                pod(stale)['initContainers'][0]['command'][0] = 'python3'
+            else:
+                pod(stale)['containers'][0]['volumeMounts'].reverse()
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'stream settings differ'):
+                guard.check(**dict(args, live=stale))
+        inherited = args['maps']['redis-consumer-run']['data']
+        with patch.dict(inherited, DATA06_REDIS_GROUP_ID='other'):
+            with self.assertRaisesRegex(ValueError, 'unexpected Redis group override'):
+                guard.check(**args)
+
     def test_running_stream_guard(self):
         states = []
         for app, name in APPS.items():
@@ -252,6 +287,7 @@ class StreamMigration(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.check(**dict(args, probe=dict(state, positions={'0': 30})))
             if app == 'redis-consumer':
+                self.check_redis_drift(args)
                 stale = deepcopy(doc)
                 flags = pod(stale)['containers'][0]['args']
                 index = flags.index('--prediction-topic')
