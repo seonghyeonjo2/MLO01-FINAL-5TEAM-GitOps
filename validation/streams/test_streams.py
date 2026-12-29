@@ -145,6 +145,21 @@ class StreamMigration(unittest.TestCase):
                     self.assertIn({'key': 'kubernetes.io/hostname', 'operator': 'NotIn',
                                    'values': ['k8s-02']}, term['matchExpressions'])
 
+    def test_replay_driver_resources(self):
+        for app, name in DRIVERS.items():
+            with self.subTest(app=app):
+                driver, = pod(render(self.root, app)[name])['containers']
+                memory = '5Gi' if app == 'delta' else '4Gi'
+                self.assertEqual(driver['resources']['requests'], {'cpu': '1500m', 'memory': memory})
+                self.assertEqual(driver['resources']['limits']['memory'], memory)
+                args = driver['args']
+                flag, size = ('--delta-batch-size', '4000') if app == 'delta' else ('--batch-size', '16000')
+                self.assertEqual(args.count(flag), 1)
+                self.assertEqual(args[args.index(flag) + 1], size)
+                if app == 'spark-nov-full':
+                    self.assertIn('spark.kubernetes.executor.request.cores=1500m', args)
+                    self.assertEqual(args[args.index('--executor-memory') + 1], '4g')
+
     def test_stopped_drivers_block_release(self):
         for app, name in DRIVERS.items():
             with self.subTest(app=app):
