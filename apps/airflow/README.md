@@ -26,7 +26,7 @@ training-worker-283.yaml이다. 일부 파일만으로 ConfigMap을 다시 만�
 
 1. 검토할 엔코아 커밋과 일반 DAG 세 파일을 대조한다. 본체와 학습 파드는 외부
    `airflow-dag`의 #283 파일 네 개와 일반 DAG를 함께 읽는다. 일 배치 제어 파드에는
-   `replay_automation.py`만 연결한다. #279 전용 볼륨, 환경변수 참조, 다중 네임스페이스 설정이 남아 있으면 전환을 보류한다.
+   `replay_automation.py`만 연결한다. #279는 아래의 기존 시험 조합만 유지한다. 신규 네임스페이스나 권한은 만들지 않는다.
 2. 기본 실행기는 `airflow-executor/pod_template_file.yaml`의 학습 이미지를 쓴다.
    `airflow-worker-release`의 digest와 전체 커밋을 학습 파드와 대조한다.
    `close_day`는 별도 `airflow-task-release/daily-task.yaml`을 쓴다.
@@ -47,11 +47,16 @@ python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < 
 
 - #279의 `trial-279-dag-source`, `trial-279-templates`와 스케줄러의
   `/opt/ml279/templates` 마운트, 다중 네임스페이스 환경변수는 시험 담당자가 관리한다.
-  이 참조가 남아 있으면 공용 설정으로 덮어쓰지 않고 전환을 보류한다. 공용 스케줄러는
-  `metadata.namespace`를 사용한다. 시험 종료 여부는 로컬 검사로 판단할 수 없다.
+  스케줄러만 `default,ml-trial-279`를 감시하며 기본 실행은 `metadata.namespace`를 사용한다.
+  기존 대상 네임스페이스의 RoleBinding을 전환 전에 확인한다. 공용 워커와 일 배치에는 시험 마운트를 추가하지 않는다.
+  `trial-279-dag-source`의 `saved_recommendation_review_trial_279.py`, `trial_dag.py`와
+  `trial-279-templates`의 `apply.yaml`, `register.yaml`, `work.yaml`만 읽는다.
+  두 외부 ConfigMap의 누락, 기존 전체 마운트의 예상 외 파일 또는 설정 변조가 있으면 중단한다.
+  과거 리허설 출력 폴더를 새 실행의 기본값으로 사용하지 않는다. 기존 PVC의 파일을 그대로 두고
+  작업 종료 및 공용 출력 루트 전환을 승인한 후에만 동기화한다.
 - #283의 외부 파일 네 개는 공용 학습 이미지 교체 대상에서 제외한다. 특히
   `training-worker-283.yaml`을 공용 `airflow-worker-release` 값으로 바꾸지 않는다.
-  `test_alignment.py`는 렌더링 결과에 합성 시험 설정을 추가해 엔코아 전환 검사와 대조한다.
+  `test_alignment.py`는 이전 전체 마운트와 파일별 투영, 외부 파일 누락, 잘못된 네임스페이스를 검사한다.
   외부 파일 누락과 시험 참조를 검사하며 실제 파일 내용이나 실행 상태는 검증하지 않는다.
 - `verify.py`는 학습 이미지 교체 시 스케줄러의 실행기 경로, 학습·일 배치 템플릿 연결,
   환경변수 원본과 우선순위, 외부 DAG 경로를 검사한다. 과거 ConfigMap 두 개만으로는

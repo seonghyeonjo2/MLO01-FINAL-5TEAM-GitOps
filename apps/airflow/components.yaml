@@ -107,6 +107,8 @@ spec:
           args: ["airflow", "scheduler"]
           envFrom: *serverEnv
           env:
+            - {name: AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE, value: "True"}
+            - {name: AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE_NAMESPACE_LIST, value: "default,ml-trial-279"}
             - name: AIRFLOW__KUBERNETES_EXECUTOR__NAMESPACE
               valueFrom:
                 fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}
@@ -125,6 +127,7 @@ spec:
           volumeMounts:
             - *shared
             - *dags
+            - {name: trial-279-templates, mountPath: /opt/ml279/templates, readOnly: true}
             - {name: executor, mountPath: /opt/airflow/executor, readOnly: true}
             - {name: kube-api, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
         - name: dag-processor
@@ -159,6 +162,18 @@ spec:
                     - {key: common_model_retraining.py, path: common_model_retraining.py}
                     - {key: replay_automation.py, path: replay_automation.py}
                     - {key: rustfs_d_backup_daily.py, path: rustfs_d_backup_daily.py}
+              - configMap:
+                  name: trial-279-dag-source
+                  items:
+                    - {key: saved_recommendation_review_trial_279.py, path: saved_recommendation_review_trial_279.py}
+                    - {key: trial_dag.py, path: trial_dag.py}
+        - name: trial-279-templates
+          configMap:
+            name: trial-279-templates
+            items:
+              - {key: apply.yaml, path: apply.yaml}
+              - {key: register.yaml, path: register.yaml}
+              - {key: work.yaml, path: work.yaml}
         - name: executor
           projected:
             sources:
