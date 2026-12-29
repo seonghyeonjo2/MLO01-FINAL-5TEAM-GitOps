@@ -3,10 +3,13 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +75,36 @@ class Cutover(unittest.TestCase):
                         containers = pod.get('initContainers', []) + pod['containers']
                         images = {c['name']: c['image'] for c in containers}
                         self.assertTrue(all(images[k] == ref for k in expected))
+
+    def test_mlflow_promotion_and_recovery_tree(self):
+        # A disposable, local repository with no remotes or deployment credentials.
+        def git(*args):
+            return subprocess.check_output(
+                ['git', '-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
+                 '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=disabled-hooks', *args],
+                cwd=self.root, text=True).strip()
+
+        path = 'apps/mlflow/components.yaml'
+        manifest = self.root / path
+        git('init', '-q')
+        git('add', 'apps/mlflow')
+        git('commit', '-qm', 'initial')
+        base = git('rev-parse', 'HEAD')
+        docs = list(yaml.safe_load_all(manifest.read_bytes()))
+        deployment, = [d for d in docs if d['kind'] == 'Deployment']
+        container, = deployment['spec']['template']['spec']['containers']
+        self.assertRegex(container['image'], r'@sha256:[0-9a-f]{64}$')
+        image = ci.REPO + ':mlflow-sha-aaaaaaa@sha256:' + 'a' * 64
+        self.assertNotEqual(container['image'], image)
+        container['image'] = image
+        self.assertEqual(writer.update(self.root, {'mlflow': {'images': {'mlflow': image}}}), [path])
+        self.assertEqual(list(yaml.safe_load_all(manifest.read_bytes())), docs)
+        git('commit', '-qam', 'candidate')
+        failed = git('rev-parse', 'HEAD')
+        restored = writer.revert_commit(self.root, base, failed)
+        self.assertEqual(git('rev-parse', restored + '^'), failed)
+        self.assertEqual(git('rev-parse', restored + '^{tree}'), git('rev-parse', base + '^{tree}'))
+        self.assertEqual(git('rev-parse', 'HEAD'), failed)
 
     def test_missing_feedback_never_falls_back(self):
         path = self.root/'apps/feedback/deployment.yaml'

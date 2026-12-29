@@ -111,6 +111,11 @@ spec:
         - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.options.claimName=delta-state
         - --conf
         - spark.kubernetes.executor.volumes.persistentVolumeClaim.state.mount.path=/state
+        # Keep the nov-full executor budget local to this driver.
+        - --conf
+        - spark.executor.memory=4g
+        - --conf
+        - spark.executor.memoryOverhead=3g
         - /opt/data06/stream.py
         - --stage
         - delta
@@ -124,9 +129,10 @@ spec:
         - --refined-topic
         - $(REFINED_TOPIC)
         - --delta-batch-size
-        - '4000'
+        - '64000'
         - --trigger
         - 30 seconds
+        - --benchmark-progress
         env:
         - name: POD_NAMESPACE
           valueFrom:

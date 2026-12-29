@@ -9,14 +9,14 @@ patches:
       name: redis-consumer
     patch: |-
       - op: add
-        path: /spec/template/spec/containers/0/volumeMounts/1
+        path: /spec/template/spec/containers/0/volumeMounts/2
         value:
           name: redis-users
           mountPath: /opt/data06/redis_kafka.py
           subPath: redis_kafka.py
           readOnly: true
       - op: add
-        path: /spec/template/spec/volumes/1
+        path: /spec/template/spec/volumes/2
         value:
           name: redis-users
           configMap:
