@@ -71,9 +71,10 @@ python -B validation/job-templates/verify.py --inputs <공개설정.yaml> --run-
 | replay_run_id | airflow-training의 REPLAY_RUN_ID. 두 재생 설정 및 승인된 ID와 일치해야 한다. |
 | release_template | 제어 서버에서 조립한 최종 명령에 --release-template이 한 번 포함되는지 확인한 불리언 값. DAY_CLOSE_RELEASE_TEMPLATE=true 또는 기존 실행 계획에서 지정한다. |
 | delta_state_phase, workload_path | delta-state PVC의 Bound 상태와 releases/<실행 ID>/workload.parquet 상대 경로 |
+| spark_publisher | 승인한 최종 명령에 --automatic, --online, --spark-publisher가 모두 있으면 JSON true. 생략 또는 false는 일반 게시이며 불리언 이외 값은 거부한다. |
 | online_redis_secret | 온라인 게시 실행 계획이 참조하는 Redis Secret 이름 |
 | configmaps | ConfigMap 이름을 키로 하고 키 이름 목록을 값으로 둔다. delta-storage를 검사하고 기존 버전 태그에서만 day-batch-redis-14e677942425도 확인한다. |
-| secret_keys | Secret 이름별 키 이름 목록만 사용한다. team5-dockerhub, delta-rustfs-credentials, fallback-publisher와 온라인 Redis를 검사한다. |
+| secret_keys | Secret 이름별 키 이름 목록만 사용한다. team5-dockerhub, delta-rustfs-credentials와 온라인 Redis는 항상 확인한다. 일반 게시에는 fallback-publisher의 AWS_ACCESS_KEY_ID와 AWS_SECRET_ACCESS_KEY도 필요하다. |
 
 재생 속도는 현 템플릿의 기본 보존 시간 10,800초를 속도로 나눈 값이 600초보다 커야 한다.
 행동 토픽과 정제 토픽은 구분한다. 시험에서는 엔코아 replay_policy의 판정과 대조한다.
