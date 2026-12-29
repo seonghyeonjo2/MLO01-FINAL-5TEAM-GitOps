@@ -7,10 +7,31 @@ import sys
 from verify import COMMIT, OUTPUT, require
 
 
+REPLAY_FIELDS = ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS")
+
+
+MULTI_NAMESPACE = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
+EXECUTOR_KEYS = {"AIRFLOW__CORE__EXECUTOR", "AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE"}
+
+
+class MissingReplayFields(ValueError):
+    """Only expected field names may appear in the diagnostic."""
+
+
+def unique_fields(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs), "Duplicate runtime key")
+    return data
+
+
 def validate(data, schedule):
     require(isinstance(data, dict) and all(isinstance(v, str) for v in data.values()),
             "Expected ConfigMap data strings")
-    require(not {COMMIT, OUTPUT}.intersection(data), "Runtime overrides managed fields")
+    missing = [k for k in REPLAY_FIELDS if not data.get(k, "").strip()]
+    if missing:
+        raise MissingReplayFields(", ".join(missing))
+    require(not {COMMIT, OUTPUT, *EXECUTOR_KEYS}.intersection(data)
+            and not any(k.startswith(MULTI_NAMESPACE) for k in data), "Runtime overrides managed fields")
     require(data.get("ML_REQUIRE_CUTOFF_MANIFESTS") == "1", "Cutoff manifests required")
     require(data.get("MLFLOW_EXPERIMENT_ID", "").strip(), "Missing MLflow experiment")
     for path, digest in (("ML_RECOMMENDATION_INPUT_MANIFEST", "ML_RECOMMENDATION_INPUT_SHA256"),
@@ -18,7 +39,11 @@ def validate(data, schedule):
         if path in data or digest in data:
             require(data.get(path, "").strip() and re.fullmatch("[0-9a-f]{64}", data.get(digest, "")),
                     "Incomplete fixed input pair")
-    return schedule.from_env(data)
+    parsed = schedule.from_env(data)
+    run = parsed.run
+    require(run not in ("base", "current") and not run.startswith("-") and not run.endswith("-"),
+            "Invalid replay Job namespace")
+    return parsed
 
 
 if __name__ == "__main__":
@@ -27,7 +52,10 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(sys.argv[1]).resolve()))
     from mlops.replay_clock import ReplaySchedule
     try:
-        validate(json.load(sys.stdin), ReplaySchedule)
+        data = json.load(sys.stdin, object_pairs_hook=unique_fields)
+        validate(data, ReplaySchedule)
+    except MissingReplayFields as exc:
+        sys.exit(f"Blocked: missing replay fields: {exc}")
     except (ValueError, TypeError, KeyError, OverflowError, OSError):
-        sys.exit("Blocked: check replay schedule, managed overrides, experiment and manifest pairs.")
+        sys.exit("Blocked: check duplicate keys, replay schedule, managed overrides, experiment and manifest pairs.")
     print("Offline runtime fields OK. No file contents, external services or active runs verified.")

@@ -16,7 +16,8 @@ MLO01 FINAL 5TEAM의 Kubernetes 배포 전용 GitOps 저장소입니다. Jenkins
 externalConfigMaps는 Kubernetes, Airflow, 파이프라인 및 기존 코드 마운트가 공급하는 참조다.
 해당 내용과 Secret은 이 저장소에 복사하지 않는다. 외부 리소스의 존재·값은 이 검사로 판정하지 않는다.
 
-저장소 루트에서 PyYAML, kubectl과 엔코아 로컬 체크아웃으로 다음을 실행한다.
+저장소 루트에서 PyYAML, kubectl과 11-74 검사가 포함된 신뢰하는 엔코아 체크아웃으로 다음을 실행한다.
+소유권 검사는 엔코아의 `infra/srcs/kubernetes/ci-cd/argocd/runtime_code.py`에서 검사 규칙을 읽어 실행한다.
 
 ~~~text
 python -B validation/ownership/verify.py <엔코아_저장소_경로>
@@ -26,6 +27,19 @@ python -B validation/ownership/test_sources.py <엔코아_저장소_경로>
 검사는 kubectl kustomize로만 렌더링한다. 앱 간 중복, 잘못된 원본, 누락·미등록 ConfigMap 참조를 차단한다.
 최초 airflow-task-release 승인 이미지가 없으면 기본 검사는 실패한다. --allow-unseeded는 현황 파악 전용이다.
 시험은 임시 복사본에만 가상 이미지로 초기화한다. 설정 변경만으로 Jenkins 이미지 게시를 요청하지 않는다.
+
+### 외부 실행 코드 확인 (11-74)
+
+`externalConfigMaps.runtimeMounts`의 4개 ConfigMap을 기존처럼 외부에서 관리한다.
+프론트 Django는 `replay_clock.py`, 이전 Redis 컨슈머는 `redis_kafka.py`, Delta 드라이버는
+`refined.py`, `delta_memory.py`, `feature_history.py`를 파일 단위로 읽는다.
+Redis 복구 워커는 `/opt/redis-recovery` 전체를 마운트하므로 `verify-saved-restart.py`와
+`partitioned_restart.py`를 함께 확인한다. 마운트 경로와 대상 컨테이너, 읽기 전용 여부를 검사한다.
+
+로컬 소유권 검사가 성공해도 외부 코드의 내용은 확인되지 않는다. 전환 전 엔코아에서 앱별
+`--runtime-hashes`로 대조한다. Redis 복구 워커의 두 파일은 엔코아 #338의 #211 사본과 고정 해시를 대조한다.
+검증되지 않은 파일로 교체하거나 복구 워커의 마운트를 제거하지 않는다.
+기존 소비 위치, 체크포인트, 실행 ID를 유지한다. 관련 이미지에 같은 파일이 내장됐는지는 별도 검증한다.
 
 ## 프론트와 추천 API 설정
 
@@ -48,19 +62,46 @@ Django와 copy-static은 같은 이미지 digest를 사용한다. backend-runtim
 최초 GitOps 전환에는 Deployment의 환경변수 참조 변경이 포함된다. 기존 설정값만 변경할 수 있는
 설정 검토 잡과 구분해서 전환한다. 시험 종료와 원복 확인 후 상시 설정을 적용한다.
 
-## 구매 전환 요청 워커
+## 장바구니·구매 전환 요청 워커
 
-2026-12-20 확인한 #258 전용 이미지 digest를 최초 이관 기준으로 고정했다. 태그의 13c31b88f54f는 수정 소스의 해시 앞자리이며 Jenkins 성공 커밋이 아니다. 기존 코드 ConfigMap을 마운트하지 않는다. 토큰과 Kafka 그룹은 유지한다.
+GitOps에서 두 워커는 각각 파드 1개와 `Recreate`, 종료 유예 90초를 유지한다. 2026-12-28 대조 당시 운영의 종료 유예는 모두 30초였다. 최초 전환 시 기존 파드에는 기존 유예 시간이 적용되므로 새 요청 수신을 멈추고 처리 완료 응답을 확인한 뒤 교체한다. 워커가 이 절차를 지원하지 않거나 응답이 없으면 교체를 보류한다.
 
-이후에는 전용 conversion-worker-sha-<7자리>@sha256:<digest> 후보만 사용한다. API의 이미지 교체와 분리한다. 단일 Recreate와 종료 유예 90초를 유지한다. 기존 워커가 drain 준비 및 처리 완료를 증명하지 못하면 자동 교체를 보류한다. 첫 전환 전 재할당 후 소비 재개와 미처리 요청, 커밋 위치를 확인한다.
+엔코아의 처리 완료 대기(최대 60초)는 파드 종료 요청 전에 진행한다. Kubernetes의 종료 유예 90초는 종료 요청 후 적용한다. GitOps 배포 사전 검사는 렌더링된 설정의 종료 유예가 90초 미만이면 중단한다. 기존 파드에서 실제로 수신 중단과 처리 완료 응답을 지원하는지는 최초 교체 전에 별도로 확인한다.
+
+장바구니 워커는 기존 배치 조건에 따라 `k8s-02`를 제외한다. 전환 전에 다른 노드의 배치 여유를 확인한다. 구매 전환 워커에는 이 제외 조건을 적용하지 않는다.
+
+구매 전환 워커는 2026-12-20 확인한 #258 전용 이미지 digest를 최초 이관 기준으로 고정했다. 태그의 13c31b88f54f는 수정 소스의 해시 앞자리이며 Jenkins 성공 커밋이 아니다. 기존 코드 ConfigMap을 마운트하지 않는다. 토큰과 Kafka 그룹은 유지한다.
+
+이후에는 전용 `conversion-worker-sha-<7자리>@sha256:<digest>` 후보만 사용한다. API의 이미지 교체와 분리한다. 첫 전환 시 재할당 후 소비 재개와 미처리 요청, 커밋 위치를 확인한다.
+
+## 재생용 Spark·Delta 정지 상태
+
+2026-12-28 대조 당시 정지된 `spark-nov-full`의 `spark-decision`과 `delta`의 `delta-loader`를 각각 `replicas: 0`으로 유지한다. 이미지가 바뀌어도 정지 상태를 유지하고, 기존 CD 검사는 정지된 드라이버의 배포를 차단한다. 별도 실시간 서비스와 피드백 적재는 이 정책의 대상에서 제외한다.
+
+2026-12-29 점검 기록을 기준으로 `delta-loader`의 요청량을 CPU 1500m, 메모리 5Gi로 보존한다. 메모리 상한은 5Gi다. 엔코아의 1250m·4Gi보다 CPU 250m와 메모리 1Gi를 더 요청하므로 재개 전에 노드 여유를 확인한다. `spark-decision`의 요청량 1500m·4Gi와 메모리 상한 4Gi는 유지한다. 로컬 검사는 배치 크기(판정 16000, 적재 4000)와 Spark 실행기 설정의 변경을 감지한다. 두 드라이버의 실제 실행 인자 일치 여부는 재개 전 확인 대상으로 남긴다.
+
+**동기화 직전에 실제 파드 수와 실행 상태를 다시 확인한다.** 실행 중인 드라이버에 0개 설정을 동기화하면 해당 작업이 중단된다. 이미 재개했다면 동기화를 보류한다. 재개 시에는 실행 ID, Kafka 소비 위치, 체크포인트, `delta-state` PVC, 실행기 자원과 Delta 배치 크기를 대조한 뒤 별도 승인으로 기동 설정을 변경한다.
 
 ## Redis 소비 및 Delta 적재 이관
 
 2026-12-20 17:56 KST에 저장한 관측값과 초기 이관본을 대조했다. Redis 컨슈머 3개와 복구 감시 워커 1개의 data06 digest는 1712f3a3f306, Delta 드라이버 1개의 spark-stream digest는 d1ac1ad15932로 시작한다. Delta 실행기는 드라이버의 DELTA_IMAGE를 참조한다. 실행기 자체의 실행 기록은 이 대조에 포함하지 않았다.
 
-기존 이미지의 코드를 그대로 신뢰할 근거가 부족해 redis_kafka.py 및 Delta의 refined.py, delta_memory.py, feature_history.py 마운트를 유지한다. Redis 복구 도구와 Prometheus 보조 이미지도 유지한다. 마운트 파일과 CI 소스가 다르면 교체를 중지한다. 변경이 필요한 경우 검증된 내장 코드와 복구 경로를 확보한 뒤 별도 전환한다.
+Redis는 반드시 `apps/redis-consumer` 단위로 렌더링한다. 단독 deployment.yaml 적용은 금지한다.
+기존 `38d0e69`에서는 kustomization.yaml의 한시적 패치가 기존 코드 마운트를 복원한다.
+엔코아 #338의 전환 검사 지원 버전을 먼저 준비한다. 승인된 새 data06 이미지로 처음 교체할 때
+컨슈머와 복구 워커의 digest 변경 및 패치 제거를 같은 Git 변경으로 기록한다.
+새 컨슈머는 이미지의 `redis_kafka.py`와 `replay_policy.py`를 사용한다.
+외부 ConfigMap은 복구용으로 목록에 남기고 내용과 이름을 보존한다. 이전 버전으로 복구할 때는
+기존 이미지와 패치를 함께 복원한다. 복구 원본 해시나 그룹·소비 위치가 다르면 자동 복구를 중지한다.
+복구 워커의 두 파일, Prometheus 보조 이미지와 Delta 코드 마운트는 그대로 유지한다.
 
 nov-full-20261212-run은 기존 실행 설정의 참조다. 현재 재생 여부나 새 시험 ID로 해석하지 않는다. 실행 ID와 토픽, 그룹별 오프셋, delta-storage의 체크포인트 경로와 delta-state PVC는 이미지 교체로 바꾸지 않는다. live-redis-consumer는 별도 대상이다.
+
+Redis 컨슈머는 `libs.features.redis_purchase_inputs:calculate`로 입력 6개를 계산해 `sequence-input-v1` 요청을 구매 전환 워커의 `rec_conversion_request` 토픽에 발행한다. 발행 인자 3개가 모두 빠지면 메트릭 검사가 정상이어도 요청이 발행되지 않으므로 워커의 구독 토픽과 함께 검사한다. `--benchmark-progress`는 기존 처리 위치와 지연 로그를 유지한다.
+
+`provide-prometheus-client`는 권한 상승을 차단하고 `python -B`로 라이브러리를 공유 볼륨에 복사한다. 컨슈머는 복사본을 읽기 전용으로 마운트하고 `apply-metrics` 포트(9110)의 `/metrics`로 준비 상태를 확인한다. 전환 전에는 운영과 실행 인자, 초기화 명령 문자열, 마운트 순서를 대조한다.
+
+초기화 컨테이너에는 `metrics-library` 임시 볼륨만 연결하며 Redis 접속 정보나 실행 설정을 전달하지 않는다. 컨슈머는 Kafka에 기록된 소비 위치를 사용한다. 실행 ID, 입력 토픽, 시작 오프셋은 `nov-full-20261212-run`의 명시적 키 참조를 유지한다. `redis-consumer-run`에서 `DATA06_REDIS_GROUP_ID`를 추가로 지정하면 전환을 중단한다. 실행 인자·초기화 명령·마운트 순서가 달라도 이미지 교체를 중단하므로 설정 차이는 이미지 교체 전에 별도로 해소한다.
 
 로컬 검사는 아래 명령으로 실행한다. 실제 실행 상태와 코드 마운트 내용은 확인하지 않는다.
 

@@ -36,9 +36,20 @@ class Cutover(unittest.TestCase):
                         for job, role in plan['ci']['builds'].items()}
         receipts = {job: f'sha256:{i:064x}' for i, job in enumerate(plan['tags'], 1)}
         candidate = ci.candidate(plan, receipts, True)
-        selected = release.preview(release.build_plan(candidate, feedback=False, streams=True))['applications']
         expected_apps = {'frontend', 'backend', 'conversion-request-worker', 'cart-worker', 'mlflow',
                          'redis-consumer', 'replay', 'day-close', 'airflow', 'airflow-task-release'}
+        # Exercise the actual default before opting this synthetic release into all ten apps.
+        os.environ.pop('CD_BACKEND_ONLY_REVISION', None)
+        os.environ.pop('CD_GITOPS_IMAGE_APPS', None)
+        default = release.build_plan(candidate, feedback=False, streams=True, profile='spark-nov-full')
+        for name in expected_apps:
+            action = 'sync' if name in {'frontend', 'backend'} else 'hold-cutover'
+            self.assertEqual(default['applications'][name]['action'], action, name)
+        with patch.dict(os.environ, CD_GITOPS_IMAGE_APPS=','.join(sorted(expected_apps)), CD_STREAM_ENABLED='true'):
+            plan = release.build_plan(candidate, feedback=False, streams=True, profile='spark-nov-full')
+            approved_scope, _ = release.deployment_policy.targets(plan)
+            self.assertEqual(set(approved_scope), expected_apps | {'airflow-worker-release'})
+            selected = release.preview(plan)['applications']
         self.assertEqual(set(selected), expected_apps)
         for name, item in selected.items():
             self.assertIn(item['action'], ('sync', 'guarded'))

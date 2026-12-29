@@ -40,6 +40,24 @@ class ReleaseTest(unittest.TestCase):
         self.assertNotIn(("ConfigMap", "airflow-training"), self.original)
         self.assertNotIn(("ConfigMap", "airflow-dag"), self.original)
 
+    def test_control_changes_block_image_release(self):
+        path = self.app / "components.yaml"
+        original = path.read_bytes()
+        for old, new in (
+            (b"training-worker-283.yaml", b"other.yaml"),
+            (b"name: airflow-task-release", b"name: airflow-executor"),
+            (b"/opt/airflow/executor/pod_template_file.yaml", b"/other.yaml"),
+            (b"name: airflow-training", b"name: other-training"),
+            (b"  AIRFLOW__CORE__EXECUTOR:", b"  REPLAY_RUN_ID: other\n  AIRFLOW__CORE__EXECUTOR:"),
+            (b"          env:", b'          env:\n            - {name: ML_RETRAINING_OUTPUT_ROOT, value: /other}'),
+            (b"          env:", b'          env:\n            - {name: AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE, value: "true"}'),
+        ):
+            with self.subTest(change=new):
+                self.assertIn(old, original)
+                path.write_bytes(original.replace(old, new, 1))
+                with self.assertRaises(ValueError):
+                    verify(self.inputs, self.app)
+
     def test_next_and_restore(self):
         before = self.path.read_bytes()
         commit = "a"*40 if self.inputs[CONFIG][COMMIT] != "a"*40 else "b"*40

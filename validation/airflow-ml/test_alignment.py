@@ -8,7 +8,8 @@ import sys
 import unittest
 
 import yaml
-from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair
+from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair, project_dags
+from check_runtime import REPLAY_FIELDS, unique_fields, validate
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROL = "airflow-control-config"
@@ -81,22 +82,21 @@ class Alignment(unittest.TestCase):
             shared, = [v for v in spec["volumes"] if v["name"] == "shared"]
             self.assertEqual(shared["persistentVolumeClaim"]["claimName"], "airflow-shared")
             for c in spec.get("initContainers", []) + spec["containers"]:
-                refs = [e["configMapRef"]["name"] for e in c["envFrom"] if "configMapRef" in e]
-                self.assertEqual([r for r in refs if r in (CONFIG, "airflow-training")],
-                                 [CONFIG, "airflow-training"])
+                refs = [e for e in c["envFrom"] if "configMapRef" in e]
+                names = [CONFIG, CONTROL, "airflow-training"] if spec is controller else [CONFIG, "airflow-training"]
+                self.assertEqual(refs, [{"configMapRef": {"name": name}} for name in names])
                 self.assertFalse((external | {OUTPUT}).intersection(e["name"] for e in c.get("env", [])))
                 mount, = [v for v in c["volumeMounts"] if v["name"] == "shared"]
                 self.assertEqual(mount["mountPath"], "/opt/airflow/shared")
         daily = yaml.safe_load(self.task["daily-task.yaml"])["spec"]["containers"][0]
-        refs = {e["name"]: e["valueFrom"]["configMapKeyRef"] for e in daily["env"]
-                if e["name"].startswith("REPLAY_") and "configMapKeyRef" in e.get("valueFrom", {})}
-        for key in ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS"):
-            self.assertEqual(refs[key], {"name": "airflow-training", "key": key})
+        self.assertFalse(daily.get("envFrom"))
+        refs = [e for e in daily["env"] if e["name"].startswith("REPLAY_")]
+        self.assertCountEqual(refs, [{"name": k, "valueFrom": {"configMapKeyRef": {"name": "airflow-training", "key": k}}}
+                                     for k in REPLAY_FIELDS])
 
     def test_replay_fields(self):
         sys.path.insert(0, str(ENCORE))
         from mlops.replay_clock import ReplaySchedule
-        from check_runtime import validate
         data = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-10-01T00:00:00Z",
                     REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
         self.assertEqual(validate(data, ReplaySchedule).run, "fixture-1")
@@ -112,6 +112,88 @@ class Alignment(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate({**data, **invalid}, ReplaySchedule)
             validate({**data, path: "fixture", sha: "a"*64}, ReplaySchedule)
+
+    def test_run_namespace_and_executor_settings(self):
+        sys.path.insert(0, str(ENCORE))
+        from mlops.replay_clock import ReplaySchedule
+        data = dict(REPLAY_RUN_ID="a", REPLAY_FIRST_CUTOFF_UTC="2019-10-01T00:00:00Z",
+                    REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
+        for run in ("base", "current", "-x", "x-", "x"*64):
+            with self.subTest(run=run), self.assertRaises(ValueError):
+                validate({**data, "REPLAY_RUN_ID": run}, ReplaySchedule)
+        for run in ("a", "a-b", "z"*63):
+            self.assertEqual(validate({**data, "REPLAY_RUN_ID": run}, ReplaySchedule).run, run)
+        for key in ("AIRFLOW__CORE__EXECUTOR", "AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE",
+                    "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE",
+                    "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE_NAMESPACE_LIST"):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "managed fields"):
+                validate({**data, key: "unexpected"}, ReplaySchedule)
+
+    def test_replay_keys_are_required_and_unique(self):
+        sys.path.insert(0, str(ENCORE))
+        from mlops.replay_clock import ReplaySchedule
+        missing = dict.fromkeys(REPLAY_FIELDS, "")
+        for key in REPLAY_FIELDS:
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, key):
+                    validate({k: "unprinted" for k in missing if k != key}, ReplaySchedule)
+                with self.assertRaisesRegex(ValueError, key):
+                    validate(missing, ReplaySchedule)
+                with self.assertRaisesRegex(ValueError, "Duplicate runtime key"):
+                    unique_fields([(key, "first"), (key, "second")])
+
+    def test_dag_projections_preserve_external_files(self):
+        worker = yaml.safe_load(self.maps[EXECUTOR][TEMPLATE])["spec"]
+        for pod in (deployment(self.app), worker):
+            volume, = [v for v in pod["volumes"] if v["name"] == "dags"]
+            self.assertIn("projected", volume)
+            project_dags(pod)
+            for container in pod["containers"]:
+                mount, = [m for m in container["volumeMounts"] if m["name"] == "dags"]
+                self.assertEqual(mount, {"name": "dags", "mountPath": "/opt/team-dags", "readOnly": True})
+        daily = yaml.safe_load(self.task["daily-task.yaml"])["spec"]
+        volume, = [v for v in daily["volumes"] if v["name"] == "dags"]
+        self.assertEqual(volume["configMap"], {
+            "name": "airflow-managed-dags",
+            "items": [{"key": "replay_automation.py", "path": "replay_automation.py"}]})
+
+    def test_cutover_preserves_trials(self):
+        from copy import deepcopy
+        sys.path.insert(0, str(ENCORE / "infra/srcs/kubernetes/ci-cd/argocd"))
+        import gitops_cutover as cutover
+
+        external = {key: "trial-only" for key in cutover.EXTERNAL_DAGS}
+        training = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-10-01T00:00:00Z",
+                        REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
+        docs = deepcopy(self.app)
+        for name, data in (("airflow-dag", external), ("airflow-training", training), (TASK, self.task)):
+            docs.append(dict(kind="ConfigMap", metadata=dict(name=name), data=data))
+        live = {"kind": "List", "items": docs}
+
+        def issues():
+            return cutover.compare("airflow", live, self.app)
+
+        self.assertEqual(issues(), [])
+        for key in sorted(external):
+            with self.subTest(key=key):
+                saved = external.pop(key)
+                self.assertIn("airflow.missing." + key, issues())
+                external[key] = saved
+
+        pod = deployment(docs)
+        scheduler, = [c for c in pod["containers"] if c["name"] == "scheduler"]
+        dags, = [v for v in pod["volumes"] if v["name"] == "dags"]
+        dags["projected"]["sources"].append({"configMap": {"name": "trial-279-dag-source"}})
+        pod["volumes"].append(dict(name="trial-279-templates", configMap=dict(name="trial-279-templates")))
+        scheduler["volumeMounts"].append(dict(name="trial-279-templates", mountPath="/opt/ml279/templates",
+                                              readOnly=True))
+        mode = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
+        scheduler.setdefault("env", []).extend([dict(name=mode, value="True"),
+                                               dict(name=mode + "_NAMESPACE_LIST", value="default,fixture")])
+        before = deepcopy(live)
+        self.assertTrue({"airflow.trial-279-templates", "airflow.trial-279-dag-source",
+                         "airflow.trial-279-namespaces"}.issubset(issues()))
+        self.assertEqual(live, before)
 
     def test_daily_route(self):
         pod = deployment(self.app)

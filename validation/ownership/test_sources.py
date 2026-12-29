@@ -1,10 +1,14 @@
 """Offline only. Pass the Encore checkout as the first argument."""
+from copy import deepcopy
 import runpy
+import subprocess
 import shutil
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 from verify import ROOT, TASK, audit, check
 
@@ -16,6 +20,42 @@ class Sources(unittest.TestCase):
         counts, pending = check(ROOT, ENCORE, True)
         self.assertEqual(pending, not (ROOT / "apps" / TASK / "kustomization.yaml").exists())
         self.assertGreater(counts[0], 0)
+
+    def test_runtime_mapping(self):
+        script = ENCORE / "infra/srcs/kubernetes/ci-cd/argocd/runtime_code.py"
+        runtime = runpy.run_path(str(script))
+        rules = yaml.safe_load((ROOT / "migration/ownership/sources.yaml").read_bytes())
+        rendered = {}
+        for app in ("frontend", "redis-consumer", "delta"):
+            raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT / rules["applications"][app])])
+            rendered[app] = list(yaml.safe_load_all(raw))
+        required = runtime["bindings"](rendered, rules)
+        expected = set(rules["externalConfigMaps"]["runtimeMounts"])
+        consumer, = [d for d in rendered["redis-consumer"] if d["metadata"]["name"] == "redis-consumer"]
+        native = runtime["redis_mode"](consumer["spec"]["template"]["spec"]) == "image"
+        if native:
+            expected.remove(runtime["MOUNTS"]["redis-consumer"].config)
+        self.assertEqual({name for _, name, _ in required}, expected)
+        self.assertEqual(sum(map(len, required.values())), 6 if native else 7)
+        self.assertIn({"verify-saved-restart.py", "partitioned_restart.py"}, required.values())
+        bad = deepcopy(rules)
+        bad["externalConfigMaps"]["runtimeMounts"].pop()
+        with self.assertRaises(ValueError):
+            runtime["bindings"](rendered, bad)
+        for app, docs in rendered.items():
+            for doc in docs:
+                if doc["kind"] != "Deployment":
+                    continue
+                copy = deepcopy(doc)
+                pod = copy["spec"]["template"]["spec"]
+                if native and doc is consumer:
+                    pod["containers"][0]["volumeMounts"].append(dict(name="bad", mountPath="/opt/data06"))
+                for volume in pod["volumes"]:
+                    if volume.get("configMap", {}).get("name") in rules["externalConfigMaps"]["runtimeMounts"]:
+                        volume["configMap"]["optional"] = True
+                altered = {app: [copy if d is doc else d for d in docs]}
+                with self.subTest(app=app, dep=doc["metadata"]["name"]), self.assertRaises(ValueError):
+                    runtime["bindings"](altered, rules)
 
     def test_initial_digest(self):
         with tempfile.TemporaryDirectory() as tmp:

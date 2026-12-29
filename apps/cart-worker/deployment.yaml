@@ -15,6 +15,14 @@ spec:
         app: cart-worker
     spec:
       terminationGracePeriodSeconds: 90
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: [k8s-02]
       imagePullSecrets:
         - name: team5-dockerhub
       containers:

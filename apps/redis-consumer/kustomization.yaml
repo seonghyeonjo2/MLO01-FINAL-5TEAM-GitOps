@@ -3,3 +3,21 @@ kind: Kustomization
 resources:
   - deployment.yaml
   - recovery-watcher.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: redis-consumer
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/1
+        value:
+          name: redis-users
+          mountPath: /opt/data06/redis_kafka.py
+          subPath: redis_kafka.py
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/1
+        value:
+          name: redis-users
+          configMap:
+            name: nov-full-redis-writes-e8a80e59a2

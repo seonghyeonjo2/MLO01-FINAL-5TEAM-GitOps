@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import yaml
 
-from verify import check_dependencies, APPS, check_replay_inputs, release
+from verify import check_dependencies, APPS, check_replay_inputs, release, check_bindings, consumer_brokers, inventory
 
 
 def load(path):
@@ -30,6 +30,9 @@ class Templates(unittest.TestCase):
         cls.settings = dict(RUN_ID="offline-01", ACTION_TOPIC="fake-in", REFINED_TOPIC="fake-out",
                        DATA06_REPLAY_SPEED="1")
 
+    def setUp(self):
+        self.enterContext(patch("verify.consumer_brokers", return_value="offline.invalid:9092"))
+
     def test_source_contract(self):
         for name, data in self.current.items():
             original = yaml.safe_load((APPS / name / "job.yaml.txt").read_bytes())
@@ -43,11 +46,70 @@ class Templates(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_replay_inputs(maps, "offline-01")
         maps["pipeline-config"] = {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}
+        with self.assertRaises(ValueError):
+            check_replay_inputs(maps, "offline-01")
+        maps["airflow-training"] = {"REPLAY_RUN_ID": "offline-01"}
         check_replay_inputs(maps, "offline-01")
         for key in self.settings:
             maps["nov-full-20261212-run"] = {**self.settings, key: "different"}
             with self.assertRaises(ValueError):
                 check_replay_inputs(maps, "offline-01")
+
+    def test_real_consumer_render_and_offline_inventory(self):
+        brokers = consumer_brokers()
+        maps = {"redis-consumer-run": self.settings, "nov-full-20261212-run": self.settings.copy(),
+                "airflow-training": {"REPLAY_RUN_ID": "offline-01"},
+                "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": ",".join(reversed(brokers.split(",")))}}
+        import subprocess
+        rendered = subprocess.check_output(["kubectl", "kustomize", str(APPS / "redis-consumer")])
+        consumer, = [d for d in yaml.safe_load_all(rendered) if d["kind"] == "Deployment"
+                     and d["metadata"]["name"] == "redis-consumer"]
+        self.assertEqual(refs.consumer_brokers(consumer, maps), brokers)
+        with patch("verify.consumer_brokers", return_value=brokers):
+            check_replay_inputs(maps, "offline-01")
+            for bad in ("wrong.invalid:9092", "host:0", "host:65536", "host:", "host:9092,"):
+                with patch.dict(maps["pipeline-config"], KAFKA_BOOTSTRAP_SERVERS=bad), self.assertRaises(ValueError):
+                    check_replay_inputs(maps, "offline-01")
+            with patch.dict(maps["airflow-training"], REPLAY_RUN_ID="other"), self.assertRaises(ValueError):
+                check_replay_inputs(maps, "offline-01")
+
+    def test_run_ids_and_duplicate_inputs(self):
+        for value in ("current", "base", "ends-", "-start", "a"*64, "a/b", ""):
+            run = dict(self.settings, RUN_ID=value)
+            maps = {"redis-consumer-run": run, "nov-full-20261212-run": run.copy(),
+                    "airflow-training": {"REPLAY_RUN_ID": value},
+                    "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
+            with self.subTest(run=value), self.assertRaises(ValueError):
+                check_replay_inputs(maps, value)
+        with self.assertRaises(ValueError):
+            inventory("airflow-training:\n  REPLAY_RUN_ID: a\n  REPLAY_RUN_ID: b")
+        self.assertEqual(inventory('{"a": ["b"]}'), {"a": ["b"]})
+
+    def test_job_binding_guards_match_jenkins(self):
+        for role, data in self.current.items():
+            refs.job_template(role, data)
+            job = yaml.safe_load(data["job.yaml"])
+            template = job["spec"]["template"]
+            container, = template["spec"]["containers"]
+            if role == "replay":
+                container["env"][0]["valueFrom"]["configMapKeyRef"]["optional"] = True
+            else:
+                container.pop("envFrom")
+            with self.assertRaises(ValueError):
+                check_bindings(role, template)
+            with self.assertRaises(ValueError):
+                refs.job_template(role, dict(data, **{"job.yaml": yaml.safe_dump(job)}))
+
+    def test_batch_rejects_stale_run_even_on_one_stage(self):
+        data = self.current["day-close"]
+        for key in ("initContainers", "containers"):
+            job = yaml.safe_load(data["job.yaml"])
+            template = job["spec"]["template"]
+            env = template["spec"][key][0]["env"]
+            index, = [i for i, value in enumerate(env) if value["name"] == "RUN_ID"]
+            env[index] = dict(name="RUN_ID", value="fixed")
+            with self.assertRaises(ValueError):
+                check_bindings("day-close", template)
 
     def test_replay(self):
         with self.assertRaises(ValueError):
@@ -96,6 +158,7 @@ class Templates(unittest.TestCase):
         for speed in ("0", "-1", "nan", "inf", "1", "17.99", "18", "40"):
             run = dict(self.settings, DATA06_REPLAY_SPEED=speed)
             maps = {"redis-consumer-run": run, "nov-full-20261212-run": run.copy(),
+                    "airflow-training": {"REPLAY_RUN_ID": run["RUN_ID"]},
                     "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
             try:
                 speeds.validate_replay_speed(float(speed), speeds.DEFAULT_RETENTION_SECONDS)
@@ -161,6 +224,13 @@ class Templates(unittest.TestCase):
             self.assertEqual("day-batch-redis-14e677942425" in evidence["configmaps"],
                              ":daily-batch-sha-" not in data["image"])
             check_dependencies(evidence, run, data["image"])
+            maps = {"redis-consumer-run": self.settings, "nov-full-20261212-run": self.settings.copy(),
+                    "airflow-training": {"REPLAY_RUN_ID": run},
+                    "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
+            targets = {"replay": [{"data": self.current["replay"]}], "day-close": [{"data": data}]}
+            refs.job_snapshot(targets, maps, evidence, run, "offline.invalid:9092")
+            with self.assertRaises(ValueError):
+                check_dependencies(dict(evidence, kind="Secret"), run, data["image"])
             for field, value in (("release_template", False), ("delta_state_phase", "Pending"),
                                  ("workload_path", "old"), ("replay_run_id", "old")):
                 with self.assertRaises(ValueError):
@@ -230,6 +300,28 @@ class Templates(unittest.TestCase):
                     k.write_bytes(before.replace(data["image"].encode(), image.encode()))
                     with self.assertRaisesRegex(ValueError, "Invalid image"):
                         release(name, Path(tmp))
+
+    def test_unsafe_job_overrides(self):
+        for name, data in self.current.items():
+            for change in ("parallelism", "completions", "token", "command", "mount"):
+                with self.subTest(name=name, change=change):
+                    job = yaml.safe_load(data["job.yaml"])
+                    spec = job["spec"]
+                    pod = spec["template"]["spec"]
+                    stage = (pod.get("initContainers") or pod["containers"])[0]
+                    if change == "token":
+                        pod["automountServiceAccountToken"] = True
+                    elif change == "command":
+                        stage["args"][-1] = "publish"
+                    elif change == "mount":
+                        stage["volumeMounts"][0]["mountPath"] = "/other"
+                    else:
+                        spec[change] = 2
+                    cm = dict(apiVersion="v1", kind="ConfigMap", metadata={"name": name + "-template"},
+                              data={"image": data["image"], "job.yaml": yaml.safe_dump(job)})
+                    with patch("verify.subprocess.check_output", return_value=yaml.safe_dump(cm)):
+                        with self.assertRaises(ValueError):
+                            release(name)
 
     def test_misplaced_init_stage(self):
         data = self.current["day-close"]

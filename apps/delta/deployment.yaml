@@ -53,7 +53,8 @@ kind: Deployment
 metadata:
   name: delta-loader
 spec:
-  replicas: 1
+  # Keep the replay driver stopped until the run and checkpoint are approved.
+  replicas: 0
   strategy:
     type: Recreate
   selector:
@@ -213,8 +214,8 @@ spec:
           limits:
             memory: 5Gi
           requests:
-            cpu: 1250m
-            memory: 4Gi
+            cpu: 1500m
+            memory: 5Gi
         ports:
         - name: driver-rpc
           containerPort: 7078

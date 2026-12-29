@@ -2,6 +2,7 @@
 import argparse
 from pathlib import Path
 import re
+import runpy
 import subprocess
 
 import yaml
@@ -102,7 +103,11 @@ def check(root, encore, allow_unseeded=False):
             pending = True
             continue
         rendered[name] = list(yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(app)])))
-    return audit(rules, rendered, pending), pending
+    totals = audit(rules, rendered, pending)
+    # Use the trusted development checkout. Do not import code from a deployment manifest.
+    runtime = runpy.run_path(str(path.with_name("runtime_code.py")))
+    runtime["bindings"](rendered, rules)
+    return totals, pending
 
 
 if __name__ == "__main__":
@@ -113,3 +118,4 @@ if __name__ == "__main__":
     totals, partial = check(ROOT, args.encore.resolve(), args.allow_unseeded)
     print("Resources, managed ConfigMaps, external references:", totals)
     print("INCOMPLETE: airflow-task-release unseeded" if partial else "Ownership OK")
+    print("Runtime mount layout only. Live ConfigMap contents and image files are unverified.")

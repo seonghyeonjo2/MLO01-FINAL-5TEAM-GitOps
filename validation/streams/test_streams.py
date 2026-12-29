@@ -13,11 +13,13 @@ from unittest.mock import patch
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-APPS = {'redis-consumer': 'redis-consumer', 'delta': 'delta-loader'}
+DRIVERS = {'spark-nov-full': 'spark-decision', 'delta': 'delta-loader'}
+APPS = {'redis-consumer': 'redis-consumer', **DRIVERS}
 
 
 def render(root, name):
-    raw = subprocess.check_output(['kubectl', 'kustomize', str(root/'apps'/name)])
+    directory = release.GITOPS_PATHS.get(name, name)
+    raw = subprocess.check_output(['kubectl', 'kustomize', str(root/'apps'/directory)])
     return {d['metadata']['name']: d for d in yaml.safe_load_all(raw) if d['kind'] == 'Deployment'}
 
 
@@ -25,13 +27,18 @@ def pod(obj):
     return obj['spec']['template']['spec']
 
 
+def legacy(spec):
+    return ':data06-sha-38d0e69@' in spec['containers'][0]['image']
+
+
 class StreamMigration(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(os, 'environ', dict(os.environ, CD_GITOPS_ENABLED='true')))
         for app in APPS:
-            shutil.copytree(ROOT/'apps'/app, self.root/'apps'/app)
-        result = receipt('redis-consumer', 'spark', feedback=True)
+            directory = release.GITOPS_PATHS.get(app, app)
+            shutil.copytree(ROOT/'apps'/directory, self.root/'apps'/directory)
+        result = receipt('redis-consumer', 'spark', 'spark-decision', feedback=True)
         result['gitops_revision'] = 'b' * 40
         plan = release.preview(release.build_plan(result, streams=True, feedback=False,
                                                   profile='spark-nov-full'))
@@ -47,7 +54,7 @@ class StreamMigration(unittest.TestCase):
         self.assertEqual(consumer['containers'][0]['image'], watcher['containers'][0]['image'])
         self.assertEqual(redis['redis-recovery-watcher']['spec']['replicas'], 1)
         for spec, role, modules in (
-            (consumer, 'data06', {'redis_kafka.py'}),
+            (consumer, 'data06', {'redis_kafka.py'} if legacy(consumer) else set()),
             (driver, 'spark-stream', {'refined.py', 'delta_memory.py', 'feature_history.py'}),
         ):
             c, = spec['containers']
@@ -65,26 +72,222 @@ class StreamMigration(unittest.TestCase):
             self.assertTrue(all(m['readOnly'] and m['mountPath'] == '/opt/data06/' + m['subPath']
                                 for m in mounted))
 
-    def test_only_images_change(self):
+    def test_redis_startup_and_run_bindings(self):
+        spec = pod(render(self.root, 'redis-consumer')['redis-consumer'])
+        consumer, = spec['containers']
+        self.assertEqual(consumer['command'], ['python3', '-u', '/opt/data06/stream.py'])
+        self.assertEqual(consumer['args'], [
+            '--stage', 'redis', '--continuous', '--redis-direct', '--redis-direct-offsets', 'kafka',
+            '--kafka', '$(KAFKA_BOOTSTRAP_SERVERS)', '--run-id', '$(RUN_ID)',
+            '--topic', '$(ACTION_TOPIC)', '--refined-topic', '$(REFINED_TOPIC)',
+            '--prediction-topic', 'rec_conversion_request',
+            '--prediction-input-calculator', 'libs.features.redis_purchase_inputs:calculate',
+            '--prediction-input-version', 'sequence-input-v1', '--benchmark-progress',
+        ])
+        self.assertEqual(consumer['envFrom'], [{'configMapRef': {'name': 'redis-consumer-run'}}])
+        env = {entry['name']: entry for entry in consumer['env']}
+        self.assertEqual(len(env), len(consumer['env']))
+        self.assertNotIn('DATA06_REDIS_GROUP_ID', env)
+        for key in ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_STARTING_OFFSETS_JSON',
+                    'DATA06_REPLAY_SPEED', 'DATA06_DECISION_ID_RETENTION_SECONDS'):
+            self.assertEqual(env[key]['valueFrom'], {
+                'configMapKeyRef': {'name': 'nov-full-20261212-run', 'key': key}})
+        mounts = ['state', 'redis-users', 'metrics-library'] if legacy(spec) else ['state', 'metrics-library']
+        self.assertEqual([entry['name'] for entry in consumer['volumeMounts']], mounts)
+
+    def test_redis_prediction_args_match_worker(self):
+        consumer, = pod(render(self.root, 'redis-consumer')['redis-consumer'])['containers']
+        worker, = pod(render(ROOT, 'conversion-request-worker')['conversion-request-worker'])['containers']
+        topic, = [v['value'] for v in worker['env'] if v['name'] == 'CONVERSION_WORKER_TOPIC']
+        self.assertEqual(topic, 'rec_conversion_request')
+        args = consumer['args']
+        self.assertEqual(args[args.index('--prediction-topic') + 1], topic)
+
+    def test_redis_metrics_init(self):
+        spec = pod(render(self.root, 'redis-consumer')['redis-consumer'])
+        consumer, = spec['containers']
+        port, = [p for p in consumer['ports'] if p['name'] == 'apply-metrics']
+        self.assertEqual(port['containerPort'], 9110)
+        self.assertEqual(port.get('protocol', 'TCP'), 'TCP')
+        self.assertEqual(consumer['readinessProbe']['httpGet'], {'path': '/metrics', 'port': 9110})
+        init, = spec['initContainers']
+        self.assertEqual(init['name'], 'provide-prometheus-client')
+        self.assertIs(init['securityContext']['allowPrivilegeEscalation'], False)
+        self.assertEqual(init['command'], ['python', '-B', '-c', (
+            'import shutil\nfrom pathlib import Path\nimport prometheus_client\n'
+            'shutil.copytree(Path(prometheus_client.__file__).parent, '
+            '"/shared/prometheus_client", dirs_exist_ok=True)\n'
+        )])
+        for field in ('args', 'env', 'envFrom'):
+            self.assertFalse(init.get(field), field)
+        self.assertNotIn('volumeDevices', init)
+        self.assertEqual(init['volumeMounts'], [{'name': 'metrics-library', 'mountPath': '/shared'}])
+        volume, = [v for v in spec['volumes'] if v['name'] == 'metrics-library']
+        self.assertIn('emptyDir', volume)
+        mount, = [m for m in consumer['volumeMounts'] if m['name'] == 'metrics-library']
+        self.assertEqual(mount['mountPath'], '/opt/data06/prometheus_client')
+        self.assertEqual(mount['subPath'], 'prometheus_client')
+        self.assertIs(mount['readOnly'], True)
+
+    def test_worker_placement_and_termination(self):
+        for app in ('cart-worker', 'conversion-request-worker'):
+            spec = render(ROOT, app)[app]['spec']
+            worker_drain.check_spec(spec)
+            template = spec['template']['spec']
+            self.assertEqual(template['terminationGracePeriodSeconds'], 90, app)
+            if app == 'cart-worker':
+                affinity = template.get('affinity', {}).get('nodeAffinity', {})
+                required = affinity.get('requiredDuringSchedulingIgnoredDuringExecution', {})
+                terms = required.get('nodeSelectorTerms', [])
+                self.assertTrue(terms, 'cart-worker must exclude k8s-02')
+                # Terms are ORed. Every alternative must exclude this host.
+                for term in terms:
+                    self.assertIn({'key': 'kubernetes.io/hostname', 'operator': 'NotIn',
+                                   'values': ['k8s-02']}, term['matchExpressions'])
+
+    def test_worker_release_rejects_unsafe_termination(self):
+        for app in ('cart-worker', 'conversion-request-worker'):
+            spec = render(ROOT, app)[app]['spec']
+            worker, = spec['template']['spec']['containers']
+            self.assertEqual(worker['name'], worker_drain.WORKERS[app])
+            expected = (['python', 'manage.py', 'run_cart_worker'] if app == 'cart-worker'
+                        else ['python', '-u', '/app/conversion_request_worker.py'])
+            self.assertEqual(worker['command'], expected)
+            for change in ({'replicas': 2}, {'paused': True}, {'strategy': {'type': 'RollingUpdate'}}):
+                with self.subTest(app=app, change=change), self.assertRaises(RuntimeError):
+                    worker_drain.check_spec({**spec, **change})
+            spec['template']['spec']['terminationGracePeriodSeconds'] = 30
+            with patch.object(gitops_main.operator_cd, 'legacy_guard'), patch.object(
+                    gitops_main.policy_checks, 'rendered', return_value=spec):
+                with self.assertRaisesRegex(RuntimeError, 'unsafe worker grace period'):
+                    gitops_main.capture_baseline(None, None, [app], 'fixture', {app})
+
+    def test_replay_driver_resources(self):
+        for app, name in DRIVERS.items():
+            with self.subTest(app=app):
+                driver, = pod(render(self.root, app)[name])['containers']
+                memory = '5Gi' if app == 'delta' else '4Gi'
+                self.assertEqual(driver['resources']['requests'], {'cpu': '1500m', 'memory': memory})
+                self.assertEqual(driver['resources']['limits']['memory'], memory)
+                args = driver['args']
+                flag, size = ('--delta-batch-size', '4000') if app == 'delta' else ('--batch-size', '16000')
+                self.assertEqual(args.count(flag), 1)
+                self.assertEqual(args[args.index(flag) + 1], size)
+                if app == 'spark-nov-full':
+                    self.assertIn('spark.kubernetes.executor.request.cores=1500m', args)
+                    self.assertEqual(args[args.index('--executor-memory') + 1], '4g')
+
+    def test_stopped_drivers_block_release(self):
+        for app, name in DRIVERS.items():
+            with self.subTest(app=app):
+                doc = render(self.root, app)[name]
+                self.assertEqual(doc['spec']['replicas'], 0)
+                self.assertEqual(doc['spec']['strategy']['type'], 'Recreate')
+                current = deepcopy(doc)
+                current['status'] = {'replicas': 0}
+                self.assertFalse(guard.stable(app, current))
+                issues = gitops_cutover.compare(app, {'kind': 'List', 'items': [current]}, [doc])
+                self.assertIn(name + '.replicas', issues)
+                state = {'run': 'test', 'positions': {'0': 31}, 'identity': ['uri', 'query']}
+                with self.assertRaisesRegex(ValueError, 'unexpected Recreate topology'):
+                    guard.check(app, doc, current, {}, [], state, 'test',
+                                pod(doc)['containers'][0]['image'], 'before')
+
+    def test_image_promotion_removes_only_consumer_code(self):
         before = {app: render(self.root, app) for app in APPS}
         files = gitops_main.update(self.root, self.apps)
+        old = pod(before['redis-consumer']['redis-consumer'])
+        if legacy(old):
+            files.remove('apps/redis-consumer/kustomization.yaml')
+            c, = old['containers']
+            c['volumeMounts'] = [m for m in c['volumeMounts'] if m['name'] != 'redis-users']
+            old['volumes'] = [v for v in old['volumes'] if v['name'] != 'redis-users']
         self.assertEqual(set(files), {'apps/redis-consumer/deployment.yaml',
                                      'apps/redis-consumer/recovery-watcher.yaml',
+                                     'apps/spark/decision.yaml',
                                      'apps/delta/deployment.yaml'})
         for app, docs in before.items():
             image = self.apps[app]['images'][app]
             for doc in docs.values():
                 container, = pod(doc)['containers']
                 container['image'] = image
-                if app == 'delta':
-                    var, = [e for e in container['env'] if e['name'] == 'DELTA_IMAGE']
+                if app in DRIVERS:
+                    self.assertEqual(doc['spec']['replicas'], 0)
+                    key = 'DELTA_IMAGE' if app == 'delta' else 'SPARK_IMAGE'
+                    var, = [e for e in container['env'] if e['name'] == key]
                     var['value'] = image
             self.assertEqual(docs, render(self.root, app))
 
-    def test_stream_guard(self):
+    def test_redis_rejects_unreviewed_patch_or_old_digest(self):
+        app = 'redis-consumer'
+        folder = self.root / 'apps' / app
+        spec = pod(render(self.root, app)[app])
+        if not legacy(spec):
+            return
+        apps = {app: deepcopy(self.apps[app])}
+        image = spec['containers'][0]['image']
+        original = {p: p.read_bytes() for p in folder.glob('*.yaml')}
+        apps[app]['images'][app] = image.replace('38d0e69', '123abcd')
+        with self.assertRaises(ValueError):
+            gitops_main.update(self.root, apps)
+        self.assertEqual(original, {p: p.read_bytes() for p in original})
+        entry = folder / 'kustomization.yaml'
+        entry.write_bytes(original[entry].replace(b'readOnly: true', b'readOnly: false'))
+        with self.assertRaises(ValueError):
+            gitops_main.update(self.root, {app: self.apps[app]})
+
+    def test_redis_rollback_restores_pair(self):
+        before = render(self.root, 'redis-consumer')
+        apps = {'redis-consumer': self.apps['redis-consumer']}
+        # Disposable fixture, no remote and no hooks. Exercise the real GitOps tree restoration.
+        git = gitops_main.git
+        git(self.root, 'init', '-q')
+        git(self.root, 'config', 'core.autocrlf', 'false')
+        git(self.root, 'add', '--', 'apps/redis-consumer')
+        git(self.root, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '-qm', 'fixture')
+        base = git(self.root, 'rev-parse', 'HEAD')
+        if pod(before['redis-consumer'])['containers'][0]['image'] == apps['redis-consumer']['images']['redis-consumer']:
+            self.assertEqual(gitops_main.commit(self.root, apps, 'a'*40), base)
+            # A repeated receipt is a no-op, so exercise rollback with a distinct synthetic release.
+            next_release = receipt('redis-consumer', sha='d'*40)
+            next_release['gitops_revision'] = 'b'*40
+            plan = release.preview(release.build_plan(next_release, streams=True, feedback=False,
+                                                       profile='spark-nov-full'))
+            apps = {'redis-consumer': plan['applications']['redis-consumer']}
+        failed = gitops_main.commit(self.root, apps, 'a'*40)
+        self.assertNotEqual(failed, base)
+        changed = render(self.root, 'redis-consumer')
+        self.assertFalse(any(v['name'] == 'redis-users' for v in pod(changed['redis-consumer'])['volumes']))
+        self.assertNotIn('apps/redis-consumer/kustomization.yaml', gitops_main.update(self.root, apps))
+        restored = gitops_main.revert_commit(self.root, base, failed)
+        self.assertEqual(git(self.root, 'rev-parse', restored + '^{tree}'),
+                         git(self.root, 'rev-parse', base + '^{tree}'))
+        git(self.root, 'checkout', '-q', '--detach', restored)
+        self.assertEqual(render(self.root, 'redis-consumer'), before)
+
+    def check_redis_drift(self, args):
+        for field in ('init', 'mounts'):
+            stale = deepcopy(args['live'])
+            if field == 'init':
+                pod(stale)['initContainers'][0]['command'][0] = 'python3'
+            else:
+                pod(stale)['containers'][0]['volumeMounts'].reverse()
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'stream settings differ'):
+                guard.check(**dict(args, live=stale))
+        inherited = args['maps']['redis-consumer-run']['data']
+        with patch.dict(inherited, DATA06_REDIS_GROUP_ID='other'):
+            with self.assertRaisesRegex(ValueError, 'unexpected Redis group override'):
+                guard.check(**args)
+
+    def test_running_stream_guard(self):
         states = []
         for app, name in APPS.items():
             doc = render(self.root, app)[name]
+            if app in DRIVERS:
+                # Exercise the running path only in memory, never in the GitOps source.
+                self.assertEqual(doc['spec']['replicas'], 0)
+                doc['spec']['replicas'] = 1
             c, = pod(doc)['containers']
             n = 3 if app == 'redis-consumer' else 1
             self.assertEqual(doc['spec']['replicas'], n)
@@ -115,18 +318,29 @@ class StreamMigration(unittest.TestCase):
                 guard.check(**dict(args, expected_run='other'))
             with self.assertRaises(ValueError):
                 guard.check(**dict(args, probe=dict(state, positions={'0': 30})))
+            if app == 'redis-consumer':
+                self.check_redis_drift(args)
+                stale = deepcopy(doc)
+                flags = pod(stale)['containers'][0]['args']
+                index = flags.index('--prediction-topic')
+                del flags[index:index + 2]
+                with self.assertRaisesRegex(ValueError, 'stream settings differ'):
+                    guard.check(**dict(args, live=stale))
             if app == 'delta':
                 with patch.dict(maps['delta-storage']['data'], DATA06_CHECKPOINT_ROOT='other'):
                     with self.assertRaises(ValueError):
                         guard.check(**args)
-        guard.same_input(*states)
+        for state in states[1:]:
+            guard.same_input(states[0], state)
 
 
 if __name__ == '__main__':
     root = Path(sys.argv.pop(1)).resolve()
     sys.path.insert(0, str(root/'infra/srcs/kubernetes/ci-cd/dispatcher/tests'))
     from test_release import receipt, release
+    import gitops_cutover
     import gitops_main
     import stream_guard as guard
     import stream_probe as probe
+    import worker_drain
     unittest.main()
