@@ -46,6 +46,119 @@ class StreamMigration(unittest.TestCase):
         self.assertEqual(plan['applications']['spark']['action'], 'inactive-profile')
         self.apps = {a: plan['applications'][a] for a in APPS}
 
+    def redis_inventory(self):
+        rendered = render(self.root, 'redis-consumer')
+        live = []
+        for name, original in rendered.items():
+            dep = deepcopy(original)
+            dep['metadata'].update(generation=1, uid=name)
+            count = dep['spec']['replicas']
+            dep['status'] = dict(observedGeneration=1, readyReplicas=count, updatedReplicas=count,
+                                 replicas=count, availableReplicas=count)
+            owner = dict(kind='Deployment', uid=name, controller=True)
+            rs = dict(kind='ReplicaSet', metadata=dict(name=name, uid='rs-'+name, ownerReferences=[owner]))
+            live.extend([dep, rs])
+            for i in range(count):
+                uid = name + str(i)
+                ref = dict(controller=True, kind='ReplicaSet', uid='rs-'+name)
+                spec = deepcopy(pod(dep))
+                state = dict(phase='Running', conditions=[dict(type='Ready', status='True')])
+                for key, field in [('containers', 'containerStatuses'), ('initContainers', 'initContainerStatuses')]:
+                    state[field] = [dict(name=c['name'], ready=True, imageID=c['image'], containerID=uid,
+                                         state=dict(terminated=dict(exitCode=0))) for c in spec.get(key, [])]
+                live.append(dict(kind='Pod', spec=spec, status=state,
+                                 metadata=dict(name=uid, uid=uid, labels=dict(app=name), ownerReferences=[ref])))
+        live.append(dict(kind='PersistentVolumeClaim', metadata=dict(name='delta-state', uid='original'),
+                         status=dict(phase='Bound')))
+        return live, list(rendered.values())
+
+    def test_redis_first_adoption_counts_only_owned_pods(self):
+        import redis_handover as check
+        items, rendered = self.redis_inventory()
+        if not legacy(pod(rendered[0])):
+            self.skipTest('First adoption already complete')
+        result = check.fleet(items, rendered)
+        self.assertEqual(sorted(map(len, result.values())), [1, 3])
+        old = dict(kind='Pod', metadata=dict(uid='evicted'), status=dict(phase='Failed', reason='Evicted'))
+        self.assertEqual(check.fleet(items+[old], rendered), result)
+        for obj in [p for p in items if p['kind'] == 'Pod']:
+            with patch.dict(obj['metadata'], deletionTimestamp='now'), self.assertRaises(ValueError):
+                check.fleet(items, rendered)
+            with patch.dict(obj['metadata']['ownerReferences'][0], uid='other'), self.assertRaises(ValueError):
+                check.fleet(items, rendered)
+            with patch.dict(obj['status']['containerStatuses'][0], imageID='wrong'), self.assertRaises(ValueError):
+                check.fleet(items, rendered)
+
+    def test_redis_first_adoption_preserves_watcher_and_init(self):
+        import redis_handover as check
+        items, rendered = self.redis_inventory()
+        fleet = {d['metadata']['name']: d for d in items if d['kind'] == 'Deployment'}
+        consumer = fleet['redis-consumer']
+        if not legacy(pod(consumer)):
+            self.skipTest('First adoption already complete')
+        watcher = fleet['redis-recovery-watcher']
+        init = next(p for p in items if p['kind'] == 'Pod' and p['spec'].get('initContainers'))
+        changes = [(consumer['spec'], 'strategy', {'type': 'RollingUpdate'}),
+                   (pod(consumer)['containers'][0], 'readinessProbe', {}),
+                   (pod(watcher)['containers'][0], 'securityContext', {}),
+                   (pod(watcher)['containers'][0]['volumeMounts'][1], 'readOnly', False),
+                   (init['status']['initContainerStatuses'][0]['state']['terminated'], 'exitCode', 1),
+                   (init['spec']['containers'][0], 'volumeMounts', []),
+                   (items[-1]['status'], 'phase', 'Lost')]
+        for obj, key, value in changes:
+            with self.subTest(field=key), patch.dict(obj, {key: value}), self.assertRaises(ValueError):
+                check.fleet(items, rendered)
+
+    def test_redis_candidate_rejects_watcher_code_shadowing(self):
+        app = 'redis-consumer'
+        path = self.root/'apps'/app/'recovery-watcher.yaml'
+        doc = yaml.safe_load(path.read_bytes())
+        pod(doc)['containers'][0]['volumeMounts'].append({
+            'name': 'state', 'mountPath': '/opt/data06/redis_recovery_ready.py'})
+        path.write_text(yaml.safe_dump(doc), encoding='utf8')
+        with self.assertRaises(ValueError):
+            gitops_main.update(self.root, {app: self.apps[app]})
+
+    def test_redis_file_guard_before_promotion_after_and_after_rollback(self):
+        import redis_handover as check
+        from unittest.mock import Mock
+        for promoted in (False, True):
+            if promoted:
+                gitops_main.update(self.root, {check.APP: self.apps[check.APP]})
+            items, rendered = self.redis_inventory()
+            by_name = {dep['metadata']['name']: dep for dep in rendered}
+            native = not legacy(pod(by_name[check.APP]))
+            expected = pod(by_name[check.APP])['containers'][0]['image'] if native else None
+
+            def get(kind, name, *params):
+                if kind == 'deployment':
+                    return by_name[name]
+                if kind == 'configmap':
+                    return {'data': {}}
+                self.assertEqual((kind, name), ('pods', '-l'))
+                return {'items': [d for d in items if d['kind'] == 'Pod'
+                                  and params[0] == 'app=' + d['metadata']['labels']['app']]}
+
+            def read(client, name, deployment, container, mode, **opts):
+                self.assertEqual((mode, opts['script']), ('files', 'stream_probe.py'))
+                calls.append(opts['pod'])
+                return check.expected_files(name, promoted=native)
+
+            calls = []
+            client = Mock(get=get)
+            with patch.dict(os.environ, CD_REDIS_LEGACY_SHA256=check.code.LEGACY_DIGEST):
+                check.running(client, read, expected)
+                self.assertEqual(len(set(calls)), 4)
+                bad = check.expected_files(check.WATCH, promoted=native)
+                bad['partitioned_restart.py'] = '0' * 64
+                with self.assertRaisesRegex(ValueError, 'execution code'):
+                    check.running(client, lambda cd, name, *a, **kw: bad if name == check.WATCH else
+                                  check.expected_files(name, promoted=native), expected)
+                with patch.object(gitops_main.operator_cd, 'legacy_guard'), \
+                        patch.object(gitops_main.policy_checks, 'probe', side_effect=read):
+                    gitops_main.verify_recovered_stream(client, check.APP, self.root)
+                    client.stream_proof.assert_called_once_with(check.APP, self.root)
+
     def test_initial_bindings(self):
         redis = render(self.root, 'redis-consumer')
         consumer = pod(redis['redis-consumer'])
