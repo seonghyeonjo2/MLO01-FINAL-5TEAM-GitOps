@@ -157,6 +157,44 @@ class Alignment(unittest.TestCase):
             "name": "airflow-managed-dags",
             "items": [{"key": "replay_automation.py", "path": "replay_automation.py"}]})
 
+    def test_cutover_preserves_trials(self):
+        from copy import deepcopy
+        sys.path.insert(0, str(ENCORE / "infra/srcs/kubernetes/ci-cd/argocd"))
+        import gitops_cutover as cutover
+
+        external = {key: "trial-only" for key in cutover.EXTERNAL_DAGS}
+        training = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-10-01T00:00:00Z",
+                        REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
+        docs = deepcopy(self.app)
+        for name, data in (("airflow-dag", external), ("airflow-training", training), (TASK, self.task)):
+            docs.append(dict(kind="ConfigMap", metadata=dict(name=name), data=data))
+        live = {"kind": "List", "items": docs}
+
+        def issues():
+            return cutover.compare("airflow", live, self.app)
+
+        self.assertEqual(issues(), [])
+        for key in sorted(external):
+            with self.subTest(key=key):
+                saved = external.pop(key)
+                self.assertIn("airflow.missing." + key, issues())
+                external[key] = saved
+
+        pod = deployment(docs)
+        scheduler, = [c for c in pod["containers"] if c["name"] == "scheduler"]
+        dags, = [v for v in pod["volumes"] if v["name"] == "dags"]
+        dags["projected"]["sources"].append({"configMap": {"name": "trial-279-dag-source"}})
+        pod["volumes"].append(dict(name="trial-279-templates", configMap=dict(name="trial-279-templates")))
+        scheduler["volumeMounts"].append(dict(name="trial-279-templates", mountPath="/opt/ml279/templates",
+                                              readOnly=True))
+        mode = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
+        scheduler.setdefault("env", []).extend([dict(name=mode, value="True"),
+                                               dict(name=mode + "_NAMESPACE_LIST", value="default,fixture")])
+        before = deepcopy(live)
+        self.assertTrue({"airflow.trial-279-templates", "airflow.trial-279-dag-source",
+                         "airflow.trial-279-namespaces"}.issubset(issues()))
+        self.assertEqual(live, before)
+
     def test_daily_route(self):
         pod = deployment(self.app)
         scheduler, = [c for c in pod["containers"] if c["name"] == "scheduler"]

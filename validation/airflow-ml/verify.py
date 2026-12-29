@@ -73,7 +73,9 @@ def verify(inputs, app=APP, *, migrate_root=False):
     update(expected, release)
     project_dags(expected["spec"])
     proc = subprocess.run(["kubectl", "kustomize", str(app)], capture_output=True, check=True)
-    rendered = config_maps(yaml.safe_load_all(proc.stdout))
+    documents = list(yaml.safe_load_all(proc.stdout))
+    rendered = config_maps(documents)
+    check_control(documents, rendered)
     require(set(rendered) == {CONFIG, EXECUTOR, RELEASE, "airflow-control-config", "airflow-managed-dags"},
             "Unexpected ConfigMap ownership")
     require(rendered[RELEASE] == release and rendered[CONFIG] == {**inputs[CONFIG], OUTPUT: ROOT_DIR, COMMIT: release["gitCommit"]},
@@ -84,14 +86,59 @@ def verify(inputs, app=APP, *, migrate_root=False):
     return rendered
 
 
-def project_dags(spec):
+def check_environment(pod, maps):
+    control = "airflow-control-config"
+    sources = [CONFIG, control, "airflow-training"]
+    expected = [{"configMapRef": {"name": name}} for name in sources] + [{"secretRef": {"name": "airflow-metadata"}}]
+    reserved = {OUTPUT, COMMIT, "AIRFLOW__CORE__EXECUTOR", "AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE",
+                "REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS"}
+    multi = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
+    for name in (CONFIG, control):
+        allowed = {OUTPUT, COMMIT} if name == CONFIG else {
+            "AIRFLOW__CORE__EXECUTOR", "AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE"}
+        require(not (reserved - allowed).intersection(maps[name])
+                and not any(key.startswith(multi) for key in maps[name]), "Unexpected managed environment")
+    for container in pod.get("initContainers", []) + pod["containers"]:
+        require(container.get("envFrom") == expected, "Unexpected Airflow environment sources")
+        for entry in container.get("env", []):
+            require(entry["name"] not in reserved and not entry["name"].startswith(multi),
+                    "Unexpected direct environment override")
+
+
+def check_control(documents, maps):
+    deployments = [d for d in documents if d["kind"] == "Deployment" and d["metadata"]["name"] == "airflow"]
+    require(len(deployments) == 1, "Expected one Airflow deployment")
+    pod = deployments[0]["spec"]["template"]["spec"]
+    check_environment(pod, maps)
+    project_dags(pod, allow_legacy=False)
+    control = maps["airflow-control-config"]
+    directory = "/opt/airflow/executor"
+    require(control.get("AIRFLOW__CORE__EXECUTOR") == "KubernetesExecutor"
+            and control.get("AIRFLOW__KUBERNETES_EXECUTOR__POD_TEMPLATE_FILE") == directory + "/" + TEMPLATE,
+            "Unexpected executor route")
+    scheduler, = [c for c in pod["containers"] if c["name"] == "scheduler"]
+    namespace = "AIRFLOW__KUBERNETES_EXECUTOR__NAMESPACE"
+    require([e for e in scheduler.get("env", []) if e["name"] == namespace] == [
+        {"name": namespace, "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.namespace"}}}
+    ], "Unexpected scheduler namespace")
+    mounts = [m for m in scheduler["volumeMounts"] if m["name"] == "executor"]
+    require(mounts == [{"name": "executor", "mountPath": directory, "readOnly": True}],
+            "Unexpected scheduler mount")
+    volume, = [v for v in pod["volumes"] if v["name"] == "executor"]
+    sources = [{"configMap": {"name": EXECUTOR, "items": [{"key": TEMPLATE, "path": TEMPLATE}]}},
+               {"configMap": {"name": "airflow-task-release", "optional": True,
+                              "items": [{"key": "daily-task.yaml", "path": "daily-task.yaml"}]}}]
+    require(volume == {"name": "executor", "projected": {"sources": sources}}, "Unexpected executor projection")
+
+
+def project_dags(spec, *, allow_legacy=True):
     volume, = [v for v in spec["volumes"] if v["name"] == "dags"]
     keys = (".airflowignore", "common_model_retraining_283_1218.py",
             "replay_automation_283_1218.py", "training-worker-283.yaml")
     managed = ("common_model_retraining.py", "replay_automation.py", "rustfs_d_backup_daily.py")
     sources = [{"configMap": {"name": "airflow-dag", "items": [{"key": k, "path": k} for k in keys]}},
                {"configMap": {"name": "airflow-managed-dags", "items": [{"key": k, "path": k} for k in managed]}}]
-    if volume.get("configMap") == {"name": "airflow-dag"}:
+    if allow_legacy and volume.get("configMap") == {"name": "airflow-dag"}:
         del volume["configMap"]
         volume["projected"] = {"sources": sources}
     require(volume == {"name": "dags", "projected": {"sources": sources}}, "Unexpected DAG projection")

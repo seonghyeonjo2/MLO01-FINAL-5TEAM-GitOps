@@ -43,6 +43,20 @@ python -B validation/airflow-ml/test_alignment.py <엔코아_저장소_경로>
 python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json
 ```
 
+## 11-86 시험 설정 보존
+
+- #279의 `trial-279-dag-source`, `trial-279-templates`와 스케줄러의
+  `/opt/ml279/templates` 마운트, 다중 네임스페이스 환경변수는 시험 담당자가 관리한다.
+  이 참조가 남아 있으면 공용 설정으로 덮어쓰지 않고 전환을 보류한다. 공용 스케줄러는
+  `metadata.namespace`를 사용한다. 시험 종료 여부는 로컬 검사로 판단할 수 없다.
+- #283의 외부 파일 네 개는 공용 학습 이미지 교체 대상에서 제외한다. 특히
+  `training-worker-283.yaml`을 공용 `airflow-worker-release` 값으로 바꾸지 않는다.
+  `test_alignment.py`는 렌더링 결과에 합성 시험 설정을 추가해 엔코아 전환 검사와 대조한다.
+  외부 파일 누락과 시험 참조를 검사하며 실제 파일 내용이나 실행 상태는 검증하지 않는다.
+- `verify.py`는 학습 이미지 교체 시 스케줄러의 실행기 경로, 학습·일 배치 템플릿 연결,
+  환경변수 원본과 우선순위, 외부 DAG 경로를 검사한다. 과거 ConfigMap 두 개만으로는
+  운영 스케줄러의 마운트와 환경변수를 확인할 수 없으므로 전환 전 별도 대조가 필요하다.
+
 ## 학습 이미지 교체 사전 검사
 
 앱의 kustomization.yaml이 [교체 컴포넌트](components/airflow-ml/kustomization.yaml)를
