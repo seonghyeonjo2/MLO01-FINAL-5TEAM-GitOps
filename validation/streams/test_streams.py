@@ -169,13 +169,45 @@ class StreamMigration(unittest.TestCase):
                 memory = '5Gi' if app == 'delta' else '4Gi'
                 self.assertEqual(driver['resources']['requests'], {'cpu': '1500m', 'memory': memory})
                 self.assertEqual(driver['resources']['limits']['memory'], memory)
+
+    def test_replay_executor_settings(self):
+        for app, name in DRIVERS.items():
+            with self.subTest(app=app):
+                spec = pod(render(self.root, app)[name])
+                driver, = spec['containers']
                 args = driver['args']
-                flag, size = ('--delta-batch-size', '4000') if app == 'delta' else ('--batch-size', '16000')
-                self.assertEqual(args.count(flag), 1)
-                self.assertEqual(args[args.index(flag) + 1], size)
+                entry = args.index('/opt/data06/stream.py')
+                submit = args[:entry]
+                volume, = [v for v in spec['volumes'] if v['name'] == 'resources']
+                self.assertEqual(volume['configMap']['name'], 'spark-streaming-resources')
+                mount, = [m for m in driver['volumeMounts'] if m['name'] == 'resources']
+                self.assertEqual(submit.count('--properties-file'), 1)
+                self.assertEqual(submit[submit.index('--properties-file') + 1],
+                                 mount['mountPath'] + '/spark-resources.conf')
+                expected = (['spark.executor.memory=4g', 'spark.executor.memoryOverhead=3g']
+                            if app == 'delta' else ['spark.executor.memoryOverhead=1536m'])
+                settings = [value for value in args if value.startswith(
+                    ('spark.executor.memory=', 'spark.executor.memoryOverhead='))]
+                self.assertCountEqual(settings, expected)
+                for value in settings:
+                    self.assertIn(('--conf', value), list(zip(submit, submit[1:])))
+                self.assertEqual(args.count('--executor-memory'), int(app == 'spark-nov-full'))
                 if app == 'spark-nov-full':
-                    self.assertIn('spark.kubernetes.executor.request.cores=1500m', args)
-                    self.assertEqual(args[args.index('--executor-memory') + 1], '4g')
+                    self.assertIn('spark.kubernetes.executor.request.cores=1500m', submit)
+                    self.assertEqual(submit[submit.index('--executor-memory') + 1], '4g')
+
+    def test_replay_stream_options(self):
+        for app, name in DRIVERS.items():
+            with self.subTest(app=app):
+                driver, = pod(render(self.root, app)[name])['containers']
+                args = driver['args']
+                options = args[args.index('/opt/data06/stream.py') + 1:]
+                self.assertEqual(options.count('--benchmark-progress'), 1)
+                expected = ({'--delta-batch-size': '64000', '--trigger': '30 seconds'}
+                            if app == 'delta' else {'--batch-size': '16000'})
+                for flag, value in expected.items():
+                    self.assertEqual(options.count(flag), 1)
+                    self.assertEqual(options[options.index(flag) + 1], value)
 
     def test_stopped_drivers_block_release(self):
         for app, name in DRIVERS.items():
