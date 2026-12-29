@@ -21,7 +21,7 @@ spec:
       - name: team5-dockerhub
       containers:
       - name: worker
-        image: seonghyeonjo2/final-project:conversion-worker-258-13c31b88f54f@sha256:de092f88706da7528731f4ac2ab66cf11a396c27c5592f29d6a8fe9a9f86cdd6
+        image: seonghyeonjo2/final-project:conversion-worker-sha-7c986e8@sha256:61cee3a9b4699d2ad39de5c7a9f967766842fd9b1d033a6a33de1f566b0db900
         imagePullPolicy: IfNotPresent
         command:
         - python

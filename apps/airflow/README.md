@@ -141,7 +141,7 @@ python -B validation/airflow-ml/test_alignment.py <엔코아_저장소_경로>
 ## 11-16-6 학습 출력과 실행별 설정
 
 GitOps의 일반 실행 기준은 airflow-shared PVC의 /opt/airflow/shared/retraining이다.
-엔코아 mlops/replay_training.py는 이 경로 바로 아래의 <run_id>/incoming/common-request.json을
+기존 방식에서 엔코아 `mlops/replay_training.py`는 이 경로 바로 아래의 `<run_id>/incoming/common-request.json`을
 찾아 replay_run_id와 cutoff_utc가 일치하는 요청 하나와 같은 폴더의 sources.json을 읽는다.
 재생 전체의 REPLAY_RUN_ID와 각 마감의 학습 run_id를 구분한다. 기존 결과를 옮기거나 복사하지 않는다.
 
@@ -150,6 +150,24 @@ GitOps의 일반 실행 기준은 airflow-shared PVC의 /opt/airflow/shared/retr
 | GitOps airflow-config | ML_RETRAINING_OUTPUT_ROOT는 일반 루트로 고정한다. ML_TRAINING_GIT_COMMIT은 승인한 학습 이미지에서 생성한다. |
 | 외부 airflow-training | 재생 시작 전에 REPLAY_RUN_ID, REPLAY_FIRST_CUTOFF_UTC, REPLAY_INTERVAL_HOURS를 함께 준비한다. ML_REQUIRE_CUTOFF_MANIFESTS는 1이고 MLFLOW_EXPERIMENT_ID도 필요하다. |
 | ML 입력 담당 | 마감별 명세는 실행별로 준비한다. 고정 입력을 쓰는 경우에만 ML_RECOMMENDATION_INPUT_MANIFEST와 ML_RECOMMENDATION_INPUT_SHA256, ML_CONVERSION_RUN_SPEC과 ML_CONVERSION_SPEC_SHA256을 각각 쌍으로 설정한다. 빈 값 두 개는 미설정과 다르다. |
+
+### 11-111 재학습 자료 목록 선택
+
+`airflow-training`은 실행 담당자가 관리하는 외부 ConfigMap이다. 스케줄러, DAG 처리기와 학습 파드는
+기존 `envFrom`으로 읽는다. 아래 세 키는 배포 YAML, 컨테이너의 직접 환경변수, Secret에 넣지 않는다.
+일 배치 제어 태스크는 기존 재생 환경변수 세 개만 참조한다.
+
+| 방식 | 선택한 설정 검사에 포함할 키 |
+| --- | --- |
+| 기존 요청 파일 | 목록 관련 키 세 개를 모두 생략한다. |
+| 갱신 가능한 목록 | `ML_REPLAY_MATERIALS_PATH`에 목록 경로와 `ML_REPLAY_MATERIALS_SHA256_PATH`에 별도 체크섬 파일 경로를 지정한다. |
+| 고정 목록 | `ML_REPLAY_MATERIALS_PATH`와 `ML_REPLAY_MATERIALS_SHA256`을 지정한다. 해시는 소문자 16진수 64자리다. |
+
+- 빈 키, 불완전한 쌍, 두 체크섬 방식의 동시 사용은 허용하지 않는다. 선택한 키는 검사 입력에서 빈 값까지 그대로 보존한다.
+- 목록을 쓰는 경우 첫 마감은 `2019-11-27T00:00:00Z`, 간격은 6시간이다. 기존 요청 방식에는 이 일정 제한을 추가하지 않는다.
+- 기본적으로 `/opt/airflow/shared/retraining` 아래의 정규화된 절대 경로를 쓴다. 기존 고정 입력 두 개를 모두 지정하면 출력 루트와 두 입력의 공통 경로까지 허용하되 `/opt/airflow/shared` 안으로 제한한다.
+- 학습 이미지가 목록 방식을 지원하는지 먼저 확인한다. 파일 방식에서는 모델 변경 전에 기존 체크섬 파일을 회수하고, 검토한 목록을 원자적으로 교체한 뒤 목록의 소문자 SHA-256 값을 담은 체크섬 파일을 마지막에 게시한다.
+- 로컬 검사는 설정만 판정한다. 파일 준비 여부와 내용 일치는 실행 시 학습 코드가 확인한다. 배포 과정에서 자료를 생성하거나 재학습을 시작하지 않는다.
 
 ### 전환 조건
 
@@ -162,7 +180,7 @@ GitOps의 일반 실행 기준은 airflow-shared PVC의 /opt/airflow/shared/retr
 
 선택한 비밀 아닌 환경변수의 JSON 객체만 표준 입력으로 전달한다. 전체 ConfigMap 문서나 Secret을 전달하지 않는다.
 로컬 검사기는 엔코아의 ReplaySchedule을 사용한다. 명세 파일의 실제 해시, PVC 내용, 실행 중인 작업,
-운영 환경변수는 확인하지 않는다. 이 검사는 Jenkins 또는 Argo CD가 자동으로 실행하지 않는다.
+운영 환경변수는 확인하지 않는다. Jenkins CD는 엔코아의 `policy_checks.py`에서 같은 조건을 독립적으로 검사한다.
 
 ~~~text
 python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json

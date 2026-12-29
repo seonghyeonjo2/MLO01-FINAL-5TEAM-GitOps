@@ -1,6 +1,7 @@
 """Offline preflight for a selected airflow-training data mapping. Never print its values."""
+from datetime import datetime, timedelta, timezone
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import sys
 
@@ -8,6 +9,13 @@ from verify import COMMIT, OUTPUT, require
 
 
 REPLAY_FIELDS = ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HOURS")
+
+
+MATERIALS = "ML_REPLAY_MATERIALS_PATH"
+CHECKSUM = "ML_REPLAY_MATERIALS_SHA256"
+MARKER = "ML_REPLAY_MATERIALS_SHA256_PATH"
+MATERIAL_KEYS = {MATERIALS, CHECKSUM, MARKER}
+SHARED = PurePosixPath("/opt/airflow/shared")
 
 
 MULTI_NAMESPACE = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
@@ -22,6 +30,36 @@ def unique_fields(pairs):
     data = dict(pairs)
     require(len(data) == len(pairs), "Duplicate runtime key")
     return data
+
+
+def material_path(value, root):
+    """Check only the lexical container path. Never read the worker's files on the host."""
+    path = PurePosixPath(value)
+    require(root in path.parents and ".." not in path.parts and "\\" not in value
+            and value.isprintable() and str(path) == value == value.strip(), "Invalid replay materials path")
+    return path
+
+
+def validate_materials(data, schedule):
+    if MATERIAL_KEYS.isdisjoint(data):
+        return
+    require(schedule.first == datetime(2019, 11, 27, tzinfo=timezone.utc)
+            and schedule.interval == timedelta(hours=6), "Unexpected scheduled replay window")
+    require((CHECKSUM in data) != (MARKER in data), "Expected exactly one materials checksum source")
+    # cutoff_inputs._mount can widen the root only with both fixed input paths.
+    root = SHARED / "retraining"
+    fixed = [data.get(k) for k in ("ML_CONVERSION_RUN_SPEC", "ML_RECOMMENDATION_INPUT_MANIFEST")]
+    if all(fixed):
+        paths = [material_path(value, SHARED) for value in fixed]
+        if any(root not in path.parents for path in paths):
+            root = SHARED
+    source = material_path(data.get(MATERIALS, ""), root)
+    if CHECKSUM in data:
+        require(re.fullmatch("[0-9a-f]{64}", data[CHECKSUM]), "Invalid materials checksum")
+    else:
+        marker = material_path(data[MARKER], root)
+        require(not marker.is_relative_to(source) and not source.is_relative_to(marker),
+                "Expected separate materials and checksum files")
 
 
 def validate(data, schedule):
@@ -43,6 +81,7 @@ def validate(data, schedule):
     run = parsed.run
     require(run not in ("base", "current") and not run.startswith("-") and not run.endswith("-"),
             "Invalid replay Job namespace")
+    validate_materials(data, parsed)
     return parsed
 
 
@@ -57,5 +96,5 @@ if __name__ == "__main__":
     except MissingReplayFields as exc:
         sys.exit(f"Blocked: missing replay fields: {exc}")
     except (ValueError, TypeError, KeyError, OverflowError, OSError):
-        sys.exit("Blocked: check duplicate keys, replay schedule, managed overrides, experiment and manifest pairs.")
+        sys.exit("Blocked: check duplicate keys, replay schedule, managed overrides, experiment, manifest pairs and replay materials.")
     print("Offline runtime fields OK. No file contents, external services or active runs verified.")

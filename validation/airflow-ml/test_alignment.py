@@ -9,7 +9,7 @@ import unittest
 
 import yaml
 from verify import COMMIT, CONFIG, EXECUTOR, RELEASE, TEMPLATE, config_maps, pair, project_dags
-from check_runtime import REPLAY_FIELDS, unique_fields, validate
+from check_runtime import MATERIAL_KEYS, REPLAY_FIELDS, unique_fields, validate
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTROL = "airflow-control-config"
@@ -73,7 +73,7 @@ class Alignment(unittest.TestCase):
     def test_runtime_ownership(self):
         sys.path.insert(0, str(ENCORE / "infra/srcs/kubernetes/ci-cd/argocd"))
         from airflow_policy import RUNTIME_FIELDS
-        external = RUNTIME_FIELDS["airflow-training"] | {"ML_REQUIRE_CUTOFF_MANIFESTS"}
+        external = RUNTIME_FIELDS["airflow-training"] | {"ML_REQUIRE_CUTOFF_MANIFESTS"} | MATERIAL_KEYS
         for name in (CONFIG, CONTROL):
             self.assertFalse(external.intersection(self.maps[name]))
         controller = deployment(self.app)
@@ -90,6 +90,7 @@ class Alignment(unittest.TestCase):
                 self.assertEqual(mount["mountPath"], "/opt/airflow/shared")
         daily = yaml.safe_load(self.task["daily-task.yaml"])["spec"]["containers"][0]
         self.assertFalse(daily.get("envFrom"))
+        self.assertTrue(MATERIAL_KEYS.isdisjoint(item["name"] for item in daily["env"]))
         refs = [e for e in daily["env"] if e["name"].startswith("REPLAY_")]
         self.assertCountEqual(refs, [{"name": k, "valueFrom": {"configMapKeyRef": {"name": "airflow-training", "key": k}}}
                                      for k in REPLAY_FIELDS])
@@ -112,6 +113,51 @@ class Alignment(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     validate({**data, **invalid}, ReplaySchedule)
             validate({**data, path: "fixture", sha: "a"*64}, ReplaySchedule)
+
+    def test_materials_match_jenkins(self):
+        sys.path[:0] = [str(ENCORE), str(ENCORE / "infra/srcs/kubernetes/ci-cd/argocd")]
+        from mlops.replay_clock import ReplaySchedule
+        import policy_checks
+        path = "/opt/airflow/shared/retraining/fixture/list.json"
+        base = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-11-27T00:00:00Z",
+                    REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
+        source = dict(base, ML_REPLAY_MATERIALS_PATH=path)
+        marker = dict(source, ML_REPLAY_MATERIALS_SHA256_PATH=path + ".sha256")
+        fixed = dict(source, ML_REPLAY_MATERIALS_SHA256="a"*64)
+        shared = dict(fixed, ML_CONVERSION_RUN_SPEC="/opt/airflow/shared/conversion/spec.json",
+                      ML_RECOMMENDATION_INPUT_MANIFEST="/opt/airflow/shared/rec/input.json",
+                      ML_CONVERSION_SPEC_SHA256="1"*64, ML_RECOMMENDATION_INPUT_SHA256="2"*64,
+                      ML_REPLAY_MATERIALS_PATH="/opt/airflow/shared/replay/list.json")
+        for data in (base, marker, fixed, shared):
+            self.assertTrue(policy_checks.runtime_valid(data))
+            self.assertEqual(validate(data, ReplaySchedule).run, "fixture-1")
+        invalid = [source, dict(base, ML_REPLAY_MATERIALS_SHA256="a"*64),
+                   dict(base, ML_REPLAY_MATERIALS_SHA256_PATH=path), {**marker, **fixed},
+                   dict(marker, ML_REPLAY_MATERIALS_SHA256=""), dict(fixed, ML_REPLAY_MATERIALS_SHA256_PATH=""),
+                   dict(fixed, ML_REPLAY_MATERIALS_SHA256="a"*63), dict(fixed, ML_REPLAY_MATERIALS_SHA256="A"*64),
+                   dict(marker, ML_REPLAY_MATERIALS_SHA256_PATH=path), dict(marker, REPLAY_INTERVAL_HOURS="12"),
+                   dict(fixed, REPLAY_FIRST_CUTOFF_UTC="2019-10-01T00:00:00Z")]
+        for bad in ("", "file", "/tmp/list", "/opt/airflow/shared/retraining", "/opt/airflow/shared/retraining-2/x",
+                    path + "/../x", path + "\\x", path + " ", path + "\n", path + "/x", "//opt/airflow/shared/file"):
+            invalid.append(dict(marker, ML_REPLAY_MATERIALS_SHA256_PATH=bad))
+        for number, data in enumerate(invalid):
+            with self.subTest(case=number):
+                with self.assertRaises(ValueError):
+                    validate(data, ReplaySchedule)
+                self.assertFalse(policy_checks.runtime_valid(data))
+
+    def test_materials_cli_redacts_values(self):
+        data = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-11-27T00:00:00Z",
+                    REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1",
+                    ML_REPLAY_MATERIALS_PATH="/opt/airflow/shared/retraining/private-fixture",
+                    ML_REPLAY_MATERIALS_SHA256_PATH="/opt/airflow/shared/retraining/private-fixture.sha256")
+        for valid in (True, False):
+            if not valid:
+                data["ML_REPLAY_MATERIALS_SHA256_PATH"] = ""
+            result = subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("check_runtime.py")),
+                                     str(ENCORE)], input=json.dumps(data), text=True, capture_output=True)
+            self.assertEqual(result.returncode == 0, valid)
+            self.assertNotIn("private-fixture", result.stdout + result.stderr)
 
     def test_run_namespace_and_executor_settings(self):
         sys.path.insert(0, str(ENCORE))
