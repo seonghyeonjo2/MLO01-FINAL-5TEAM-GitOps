@@ -92,7 +92,10 @@ GitOps에서 두 워커는 각각 파드 1개와 `Recreate`, 종료 유예 90초
 
 2026-12-29에 실행 중인 `mlflow-v1`의 digest와 GitOps 고정값이 일치했다. Service의 포트와 선택자, 저장소 참조도 일치했다. 태그에 digest를 추가하면 파드 템플릿이 바뀐다. 파드 1개를 `Recreate`로 교체하는 동안 추적 요청이 중단될 수 있다.
 
-첫 동기화 전에 실행 중이거나 예약된 실험이 없는지 확인하고 추적 요청이 없는 시간과 복구 원본을 확보한다. 이후 Jenkins 배포에는 `tracking_idle` 확인과 `CD_RECOVERY_PAIRS`의 대상 커밋·복구 기준 커밋 검증이 필요하다. 교체 후에는 서버 응답과 기존 실험·아티팩트 접근을 확인한다.
+1. 엔코아의 `infra/srcs/kubernetes/ci-cd/argocd/gitops_cutover.py mlflow-baseline`으로 검토한 main의 `apps/mlflow`와 현재 실행본을 비교한다. 첫 동기화 범위는 같은 이미지의 digest 고정과 기존 리소스 인수까지다. 다른 CI 후보나 설정 변경은 분리한다.
+2. 자동 동기화를 끈 상태에서 MLflow와 Airflow 잠금, 신규 기록 중지, 실험·태스크·학습 유휴, Secret 참조, 복구 이미지 가용성, 기존 실험과 아티팩트 읽기를 확인한다. 엔코아 CI/CD README의 `mlflow-preflight`로 근거를 검토한다. 검토 도구는 잠금을 획득하거나 동기화를 실행하지 않는다.
+3. 별도 승인 후 MLflow 하나만 동기화한다. 새 파드, Service 연결, 동일한 실험과 아티팩트, 해당 main 커밋의 성공 이력을 확인한 후에만 자동화 전환을 검토한다. 첫 동기화 실패 시에는 이전 Argo CD 이력이 없을 수 있다. 잠금과 쓰기 중지를 유지하고 검토한 기존 설정·고정 digest로 수동 복구를 승인받는다. DB와 객체 저장소는 되돌리지 않는다.
+4. 이후 이미지 변경마다 `CD_RECOVERY_PAIRS`의 `mlflow` 항목에 승인 대상 개발 SHA와 직전 GitOps main SHA의 호환성 검토가 필요하다. 최초 기준을 CI 게시 성공으로 등록하지 않는다. `validation/ownership/test_cutover.py`는 임시 저장소에서 이미지 단독 변경과 이전 Git 트리 복원을 검사한다. 클러스터에 이미지를 다시 내려받을 수 있는지는 별도 확인한다.
 
 ## 재생용 Spark·Delta 정지 상태
 
