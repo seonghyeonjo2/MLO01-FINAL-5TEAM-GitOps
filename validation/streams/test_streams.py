@@ -173,6 +173,24 @@ class StreamMigration(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'unsafe worker grace period'):
                     gitops_main.capture_baseline(None, None, [app], 'fixture', {app})
 
+    def test_worker_only_preview_preserves_siblings_and_runtime_inputs(self):
+        names = ('frontend', 'cart-worker', 'conversion-request-worker')
+        candidate = dict(receipt('frontend', 'conversion-worker'), gitops_revision='b' * 40)
+        apps = release.preview(release.build_plan(candidate, feedback=True))['applications']
+        for name in names:
+            shutil.copytree(ROOT/'apps'/name, self.root/'apps'/name)
+        for app in names[1:]:
+            with self.subTest(app=app):
+                previous = {n: render(self.root, n)[n] for n in names}
+                expected = deepcopy(previous)
+                target, = pod(expected[app])['containers']
+                target['image'] = apps[app]['images'][app]
+                changed = gitops_main.update(self.root, {app: apps[app]})
+                self.assertEqual(changed, ['apps/' + app + '/deployment.yaml'])
+                actual = {n: render(self.root, n)[n] for n in names}
+                self.assertEqual(actual, expected)
+                self.assertNotEqual(actual[app], previous[app])
+
     def test_replay_driver_resources(self):
         for app, name in DRIVERS.items():
             with self.subTest(app=app):
