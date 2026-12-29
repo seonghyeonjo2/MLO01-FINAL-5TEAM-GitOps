@@ -52,6 +52,15 @@ spec:
         env:
         - name: KAFKA_BOOTSTRAP_SERVERS
           value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+        - name: DATA06_REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: frontend-env
+              key: REDIS_URL
+        - name: DATA06_INTEREST_STORAGE_FORMAT
+          value: compressed
+        - name: DATA06_USER_STATE_STORAGE_FORMAT
+          value: compressed
         - name: RUN_ID
           valueFrom:
             configMapKeyRef:
@@ -82,15 +91,6 @@ spec:
             configMapKeyRef:
               key: DATA06_STARTING_OFFSETS_JSON
               name: nov-full-20261212-run
-        - name: DATA06_REDIS_URL
-          valueFrom:
-            secretKeyRef:
-              name: frontend-env
-              key: REDIS_URL
-        - name: DATA06_INTEREST_STORAGE_FORMAT
-          value: compressed
-        - name: DATA06_USER_STATE_STORAGE_FORMAT
-          value: compressed
         volumeMounts:
         - name: state
           mountPath: /state
@@ -121,11 +121,10 @@ spec:
         - python
         - -B
         - -c
-        - |
-          import shutil
-          from pathlib import Path
-          import prometheus_client
-          shutil.copytree(Path(prometheus_client.__file__).parent, "/shared/prometheus_client", dirs_exist_ok=True)
+        - >-
+          import shutil, prometheus_client, pathlib;
+          shutil.copytree(pathlib.Path(prometheus_client.__file__).parent,
+          '/shared/prometheus_client', dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
         volumeMounts:
         - name: metrics-library
           mountPath: /shared

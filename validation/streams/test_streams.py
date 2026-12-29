@@ -92,8 +92,14 @@ class StreamMigration(unittest.TestCase):
                     'DATA06_REPLAY_SPEED', 'DATA06_DECISION_ID_RETENTION_SECONDS'):
             self.assertEqual(env[key]['valueFrom'], {
                 'configMapKeyRef': {'name': 'nov-full-20261212-run', 'key': key}})
-        mounts = ['state', 'redis-users', 'metrics-library'] if legacy(spec) else ['state', 'metrics-library']
+        self.assertEqual(list(env), [
+            'KAFKA_BOOTSTRAP_SERVERS', 'DATA06_REDIS_URL', 'DATA06_INTEREST_STORAGE_FORMAT',
+            'DATA06_USER_STATE_STORAGE_FORMAT', 'RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC',
+            'DATA06_REPLAY_SPEED', 'DATA06_DECISION_ID_RETENTION_SECONDS', 'DATA06_STARTING_OFFSETS_JSON',
+        ])
+        mounts = ['state', 'metrics-library'] + (['redis-users'] if legacy(spec) else [])
         self.assertEqual([entry['name'] for entry in consumer['volumeMounts']], mounts)
+        self.assertEqual([entry['name'] for entry in spec['volumes']], mounts)
 
     def test_redis_prediction_args_match_worker(self):
         consumer, = pod(render(self.root, 'redis-consumer')['redis-consumer'])['containers']
@@ -114,9 +120,9 @@ class StreamMigration(unittest.TestCase):
         self.assertEqual(init['name'], 'provide-prometheus-client')
         self.assertIs(init['securityContext']['allowPrivilegeEscalation'], False)
         self.assertEqual(init['command'], ['python', '-B', '-c', (
-            'import shutil\nfrom pathlib import Path\nimport prometheus_client\n'
-            'shutil.copytree(Path(prometheus_client.__file__).parent, '
-            '"/shared/prometheus_client", dirs_exist_ok=True)\n'
+            'import shutil, prometheus_client, pathlib; '
+            'shutil.copytree(pathlib.Path(prometheus_client.__file__).parent, '
+            "'/shared/prometheus_client', dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))"
         )])
         for field in ('args', 'env', 'envFrom'):
             self.assertFalse(init.get(field), field)
@@ -144,6 +150,11 @@ class StreamMigration(unittest.TestCase):
                 for term in terms:
                     self.assertIn({'key': 'kubernetes.io/hostname', 'operator': 'NotIn',
                                    'values': ['k8s-02']}, term['matchExpressions'])
+                self.assertEqual(affinity['preferredDuringSchedulingIgnoredDuringExecution'], [{
+                    'weight': 100, 'preference': {'matchExpressions': [
+                        {'key': 'kubernetes.io/hostname', 'operator': 'In', 'values': ['k8s-03']},
+                    ]},
+                }])
 
     def test_worker_release_rejects_unsafe_termination(self):
         for app in ('cart-worker', 'conversion-request-worker'):
@@ -267,6 +278,34 @@ class StreamMigration(unittest.TestCase):
         entry.write_bytes(original[entry].replace(b'readOnly: true', b'readOnly: false'))
         with self.assertRaises(ValueError):
             gitops_main.update(self.root, {app: self.apps[app]})
+
+    def test_redis_reviewed_mount_positions(self):
+        import redis_transition
+        app = 'redis-consumer'
+        folder = self.root / 'apps' / app
+        if not legacy(pod(render(self.root, app)[app])):
+            self.skipTest('The legacy mount was retired')
+        entry = folder / 'kustomization.yaml'
+        original = entry.read_bytes()
+        image = self.apps[app]['images'][app]
+        for index in (1, 2):
+            with self.subTest(index=index):
+                raw = original
+                for key in (b'volumeMounts', b'volumes'):
+                    raw = raw.replace(key + b'/2', key + b'/' + str(index).encode())
+                entry.write_bytes(raw)
+                self.assertTrue(redis_transition.legacy_patch(entry))
+                with patch.object(redis_transition, 'check', wraps=redis_transition.check) as check:
+                    self.assertEqual(redis_transition.prepare(folder, image), entry)
+                previous, candidate = check.call_args.args[:2]
+                self.assertEqual(previous, render(self.root, app)[app])
+                self.assertEqual(pod(previous)['volumes'][index]['name'], 'redis-users')
+                self.assertEqual(pod(previous)['containers'][0]['volumeMounts'][index]['name'], 'redis-users')
+                self.assertNotIn('redis-users', [v['name'] for v in pod(candidate)['volumes']])
+        entry.write_bytes(original.replace(b'volumeMounts/2', b'volumeMounts/1'))
+        self.assertFalse(redis_transition.legacy_patch(entry))
+        with self.assertRaisesRegex(ValueError, 'unreviewed Redis'):
+            redis_transition.prepare(folder, image)
 
     def test_redis_rollback_restores_pair(self):
         before = render(self.root, 'redis-consumer')
