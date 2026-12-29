@@ -156,7 +156,7 @@ def check_replay_inputs(maps, approved_id):
 
 def check_dependencies(evidence, approved_id, image):
     """Local names and key lists only. No Secret contents or Kubernetes calls."""
-    require(set(evidence) <= {"replay_run_id", "release_template", "workload_path", "online_redis_secret",
+    require(set(evidence) <= {"replay_run_id", "release_template", "spark_publisher", "workload_path", "online_redis_secret",
                               "delta_state_phase", "configmaps", "secret_keys"}, "Unexpected evidence")
     require(evidence["replay_run_id"] == approved_id, "Evidence replay ID differs")
     require(evidence["release_template"] is True, "Missing effective --release-template")
@@ -176,8 +176,10 @@ def check_dependencies(evidence, approved_id, image):
         required["configmaps"]["day-batch-redis-14e677942425"] = {
             "run.py", "boundary_coverage.py", "boundary_evidence.py",
             "boundary_publish.py", "online_commit.py", "daily_interest.py"}
-    # GitOps checks this reference even when the generated Spark publisher omits it.
-    required["secret_keys"]["fallback-publisher"] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+    spark = evidence.get("spark_publisher", False)
+    require(type(spark) is bool, "invalid spark_publisher evidence")
+    if not spark:
+        required["secret_keys"]["fallback-publisher"] = {"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
     redis = evidence["online_redis_secret"]
     require(isinstance(redis, str) and re.fullmatch("[a-z0-9][a-z0-9.-]*", redis), "Invalid Redis reference")
     required["secret_keys"].setdefault(redis, set()).add("REDIS_URL")

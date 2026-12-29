@@ -221,6 +221,12 @@ class Templates(unittest.TestCase):
                     self.assertNotIn("DATA06_SILVER_DELTA_URI", evidence["configmaps"]["delta-storage"])
                     self.assertIn("fixture-redis", evidence["secret_keys"])
             self.assertIn("fallback-publisher", evidence["secret_keys"])
+            evidence["spark_publisher"] = spark
+            if spark:
+                evidence["secret_keys"].pop("fallback-publisher")
+            for invalid in (1, "true", None):
+                with self.assertRaises(ValueError):
+                    check_dependencies(dict(evidence, spark_publisher=invalid), run, data["image"])
             self.assertEqual("day-batch-redis-14e677942425" in evidence["configmaps"],
                              ":daily-batch-sha-" not in data["image"])
             check_dependencies(evidence, run, data["image"])
