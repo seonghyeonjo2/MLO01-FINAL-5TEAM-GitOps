@@ -24,6 +24,14 @@ class Cutover(unittest.TestCase):
         self.enterContext(patch.object(release, 'K8S', self.root / 'no-legacy-yaml'))
         self.enterContext(patch.object(check, 'K8S', self.root / 'no-legacy-yaml'))
 
+        # Synthetic review for this temporary tree only. Never use the operational run or pin.
+        import live_guard
+        self.enterContext(patch.dict(os.environ, CD_STREAM_RUN_ID='demo', CD_LIVE_DECISION_RUN_ID='demo'))
+        layout = yaml.safe_load(subprocess.check_output(
+            ['kubectl', 'kustomize', str(self.root / 'apps/live-decision')]))
+        self.assertEqual(layout['spec']['replicas'], 1)
+        self.enterContext(patch.dict(os.environ, CI_LIVE_ACTIVATION_SHA256=live_guard.active_contract(layout)))
+
     def test_payment_secret_gate(self):
         import external_refs as refs
         app = self.root / "apps/frontend"
@@ -93,7 +101,7 @@ class Cutover(unittest.TestCase):
                 gitops_check.live_decision([doc])
             os.environ['CI_LIVE_ACTIVATION_SHA256'] = live_guard.active_contract(doc)
             gitops_check.live_decision([doc])
-            with patch.dict(os.environ, CD_STREAM_RUN_ID='other'), self.assertRaises(ValueError):
+            with patch.dict(os.environ, CD_STREAM_RUN_ID='other', CD_LIVE_DECISION_RUN_ID='other'), self.assertRaises(ValueError):
                 gitops_check.live_decision([doc])
             for change in (dict(replicas=True), dict(replicas=2), dict(paused=True),
                            dict(strategy={'type': 'RollingUpdate'}), dict(minReadySeconds=5)):
