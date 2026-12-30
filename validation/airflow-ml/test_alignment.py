@@ -121,6 +121,27 @@ class Alignment(unittest.TestCase):
         path = "/opt/airflow/shared/retraining/fixture/list.json"
         base = dict(REPLAY_RUN_ID="fixture-1", REPLAY_FIRST_CUTOFF_UTC="2019-11-27T00:00:00Z",
                     REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1")
+        catalog = "/opt/airflow/shared/retraining/exports/fixture-1"
+        incoming = catalog + "/_ml/fixture-1/HH/materials.json"
+        auto = dict(base, ML_REPLAY_AUTO_EXPORT="1", ML_REPLAY_CATALOG_ROOT=catalog,
+                    ML_REPLAY_MATERIALS_PATH=incoming, ML_REPLAY_MATERIALS_SHA256_PATH=incoming + ".sha256")
+        plan = "/opt/airflow/shared/retraining/plans/fixture-1.json"
+        collecting = dict(auto, ML_REPLAY_COLLECT_CONFIG=plan)
+        validate(collecting, ReplaySchedule)
+        self.assertTrue(policy_checks.runtime_valid(collecting))
+        for bad in (dict(base, ML_REPLAY_COLLECT_CONFIG=plan),
+                    dict(auto, ML_REPLAY_COLLECT_CONFIG=plan.replace("fixture-1", "other"))):
+            self.assertFalse(policy_checks.runtime_valid(bad))
+            with self.assertRaises(ValueError):
+                validate(bad, ReplaySchedule)
+        validate(auto, ReplaySchedule)
+        self.assertTrue(policy_checks.runtime_valid(auto))
+        for key in ("REPLAY_RUN_ID", "ML_REPLAY_CATALOG_ROOT", "ML_REPLAY_MATERIALS_SHA256_PATH",
+                    "ML_REPLAY_DATA_PATH", "ML_REPLAY_POLICY_PATH", "ML_REPLAY_AUTO_EXPORT"):
+            invalid = {**auto, key: "other"}
+            self.assertFalse(policy_checks.runtime_valid(invalid))
+            with self.assertRaises(ValueError):
+                validate(invalid, ReplaySchedule)
         source = dict(base, ML_REPLAY_MATERIALS_PATH=path)
         marker = dict(source, ML_REPLAY_MATERIALS_SHA256_PATH=path + ".sha256")
         fixed = dict(source, ML_REPLAY_MATERIALS_SHA256="a"*64)

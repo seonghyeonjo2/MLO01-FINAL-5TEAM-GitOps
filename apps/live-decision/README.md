@@ -11,13 +11,11 @@
 
 ## 최초 전환 보류 조건
 
-2026-12-30 조회 시 기존 Spark가 실행 중이었고 상태 토픽이 없었다.
-정제 토픽의 여섯 파티션 모두 시작 위치가 0보다 크고 원본과 정제 끝 위치도 달랐다.
-현재 live_decision.py의 handoff 함수는 이 조건에서 인계를 거부한다.
-조회한 숫자를 시작 위치로 넣거나 토픽을 초기화하지 않는다.
+현재 복제본 0과 CI #79 이미지는 대기용이다. 새 Consumer 이미지의 인계 검사 통과와 digest 확인 후에만 전환을 검토한다. 최초 인계 인자를 상시 Deployment에 넣지 않는다.
 
-전환 전에 데이터 담당자와 이력 유실 없이 상태를 복원할 방법을 확정한다.
-전용 상태 토픽의 단일 파티션과 compact 정책, 복제 3과 최소 ISR 2, 하위 소비자의 read_committed,
-Redis DB와 기존 소비 그룹, 처리 지연, 단일 판정기 소유권, 기존 Spark의 마지막 완료 경계를 검증한다.
-이후 별도 승인으로 엔코아의 복제본 0 검사와 최초 인계 절차를 함께 변경한다.
-현재 매니페스트에는 최초 인계 인자와 시작 오프셋을 저장하지 않는다.
+1. 원본 토픽의 LogAppendTime, Redis DB 1과 기존 소비 그룹, 하위 소비자의 read_committed를 확인한다. 실행별 live-judge-<실행 ID> 상태 토픽은 단일 파티션, compact, 복제 3, 최소 ISR 2와 실제 ISR 2 이상이 필요하다.
+2. 입력을 멈추고 Spark와 Redis 지연이 0인지 확인한다. 마지막 완료 체크포인트와 토픽을 보존하고 기존 판정기를 정지한다. spark_next에는 Spark가 완료한 파티션별 다음 위치를 기록한다. 과거 조회 건수나 원본 끝 위치로 대신하지 않는다.
+3. CD_STREAM_RUN_ID와 일치하는 run, journal, broker 해시, image, spark_next, ingress_paused, spark_stopped, checkpoint_preserved, isolation, redis_db, spark_lag, redis_lag를 window.json에 기록한다. 엔코아 ci-cd에서 python argocd/live_guard.py window.json으로 검사 인자를 만든다. 이 명령은 Kafka에 접속하지 않는다.
+4. 승인된 점검 창에서 같은 이미지와 경계로 --check-handoff --retained-handoff 검사를 수행한다. 보존 구간 대조와 상태 복원, LIVE_HANDOFF_CHECKED 및 LIVE_HANDOFF_VERIFIED 로그를 확인한다. --verified-log FILE을 추가하면 경계가 일치할 때 최초 실행 인자만 출력한다. 실행 직전에 이미지, 클러스터, 토픽, 오프셋과 단일 소유권을 다시 확인한다.
+5. 최초 기동은 별도 승인과 복제본 검증 정책 변경이 필요하다. 기존 파드 0, 신규 Recreate 파드 1개만 허용한다. --worker-evidence 증빙에 revision, uid, report와 handoff(위 기록 및 check_log)를 포함한다. 첫 처리 위치와 Redis 소비 위치가 일치한 후 입력을 재개한다.
+6. 오류 시 입력을 계속 차단하고 신규 판정기 종료를 확인한다. 새 기록이 없고 경계가 그대로인 경우에만 기존 체크포인트 복구를 검토한다. 쓰기가 발생했거나 불명확하면 양쪽 위치와 상태를 대조하기 전까지 Spark를 재시작하지 않는다.

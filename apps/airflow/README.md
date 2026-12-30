@@ -190,3 +190,13 @@ GitOps의 일반 실행 기준은 airflow-shared PVC의 /opt/airflow/shared/retr
 ~~~text
 python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < selected-fields.json
 ~~~
+
+## #329 월말 원천 수집 선택 절차
+
+기본 동작은 기존 입력을 사용하는 #514 방식이다. #525와 인프라 변경을 포함한 ML 이미지를 검증한 뒤에만 수집 경로를 사용한다. RUN은 실제 REPLAY_RUN_ID로 치환한다.
+
+1. 11/01 00시 UTC부터 12/01 00시 UTC 직전까지 공식 2% 표본의 같은 실행 ID를 유지한다. 예측 발행과 bronze_feedback 적재를 처음부터 확인한다. 다른 실행을 합치거나 ID를 변경하지 않는다.
+2. 추천 요청 생성기의 기존 입력·인증·발행 옵션을 유지한다. --run-id RUN과 --retraining-root /opt/airflow/shared/retraining을 사용한다. 생성기에서도 동일 PVC를 마운트해야 한다. 이 모드에서는 --output-jsonl과 --summary-output을 추가하지 않는다. requests/RUN 디렉터리를 최초 한 번 생성하며 기존 기록은 덮어쓰지 않는다. 이미 있으면 중단하고 원인을 확인한다.
+3. 엔코아 data-pipeline/docs/collect329.md를 따라 plans/RUN.json을 준비한다. responses와 summary는 각각 /opt/airflow/shared/retraining/requests/RUN/responses.jsonl 및 같은 폴더의 summary.json으로 지정한다. 월말 완료 기록, 원본 파티션 범위, 고정된 Delta 버전 또는 해시 검증 Parquet, 관심 배치, 표본 manifest 및 4개 감사 기록이 필요하다. 실제 키는 계획에 기록하지 않는다.
+4. 기존 자동 게시 설정(ML_REPLAY_AUTO_EXPORT=1, ML_REQUIRE_CUTOFF_MANIFESTS=1, 실행별 카탈로그와 목록·체크섬 경로)에 외부 airflow-training의 ML_REPLAY_COLLECT_CONFIG=/opt/airflow/shared/retraining/plans/RUN.json을 추가한다. 워커와 스케줄러에 동일한 값을 제공한다. 하드링크와 충분한 공간을 지원하는 PVC에서 input/RUN, prepared/RUN, exports/RUN과 정책·목록 경로를 먼저 준비한다.
+5. close_day 이후 월말 마감과 재개를 확인한 export_retraining만 input/RUN에 추가로 쓴다. 수집 결과 collection.json과 exports/RUN/data.json.sha256을 확인한다. 실패하면 후속 refresh_materials와 학습을 진행하지 않는다. 이 설정은 재생이나 외부 서비스 실행을 시작하지 않는다.

@@ -192,6 +192,18 @@ class Templates(unittest.TestCase):
                 self.assertNotIn("--watch", args)
                 self.assertEqual(offsets, {"0": [1, 5]})
 
+    def consumer_fixture(self):
+        import subprocess
+        rendered = subprocess.check_output(["kubectl", "kustomize", str(APPS / "redis-consumer")])
+        consumer, = [doc for doc in yaml.safe_load_all(rendered) if doc["kind"] == "Deployment"
+                     and doc["metadata"]["name"] == "redis-consumer"]
+        container, = [item for item in consumer["spec"]["template"]["spec"]["containers"]
+                      if item["name"] == "redis-consumer"]
+        entry, = [item for item in container["env"] if item["name"] == "KAFKA_BOOTSTRAP_SERVERS"]
+        entry.clear()
+        entry.update(name="KAFKA_BOOTSTRAP_SERVERS", value="offline.invalid:9092")
+        return consumer
+
     def test_effective_dependencies(self):
         run = self.settings["RUN_ID"]
         old = self.current["day-close"]
@@ -234,7 +246,7 @@ class Templates(unittest.TestCase):
                     "airflow-training": {"REPLAY_RUN_ID": run},
                     "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
             targets = {"replay": [{"data": self.current["replay"]}], "day-close": [{"data": data}]}
-            refs.job_snapshot(targets, maps, evidence, run, "offline.invalid:9092")
+            refs.job_snapshot(targets, maps, evidence, run, self.consumer_fixture())
             with self.assertRaises(ValueError):
                 check_dependencies(dict(evidence, kind="Secret"), run, data["image"])
             for field, value in (("release_template", False), ("delta_state_phase", "Pending"),

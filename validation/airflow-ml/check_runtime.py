@@ -14,7 +14,9 @@ REPLAY_FIELDS = ("REPLAY_RUN_ID", "REPLAY_FIRST_CUTOFF_UTC", "REPLAY_INTERVAL_HO
 MATERIALS = "ML_REPLAY_MATERIALS_PATH"
 CHECKSUM = "ML_REPLAY_MATERIALS_SHA256"
 MARKER = "ML_REPLAY_MATERIALS_SHA256_PATH"
-MATERIAL_KEYS = {MATERIALS, CHECKSUM, MARKER}
+HANDOFF_KEYS = {MATERIALS, CHECKSUM, MARKER}
+MATERIAL_KEYS = HANDOFF_KEYS | {"ML_REPLAY_COLLECT_CONFIG", "ML_REPLAY_AUTO_EXPORT", "ML_REPLAY_CATALOG_ROOT",
+                               "ML_REPLAY_DATA_PATH", "ML_REPLAY_POLICY_PATH"}
 SHARED = PurePosixPath("/opt/airflow/shared")
 
 
@@ -40,8 +42,25 @@ def material_path(value, root):
     return path
 
 
+def export_valid(data, run):
+    flag = data.get('ML_REPLAY_AUTO_EXPORT', '0')
+    if 'ML_REPLAY_COLLECT_CONFIG' in data:
+        plan = f'/opt/airflow/shared/retraining/plans/{run}.json'
+        if flag != '1' or data['ML_REPLAY_COLLECT_CONFIG'] != plan:
+            return False
+    if flag == '0':
+        return True
+    root = f'/opt/airflow/shared/retraining/exports/{run}'
+    paths = {f'{root}/_ml/{run}/{hour}/materials.json' for hour in ('00', 'HH')}
+    source = data.get(MATERIALS)
+    return (flag == '1' and data.get('ML_REPLAY_CATALOG_ROOT') == root
+            and source in paths and data.get(MARKER) == source + '.sha256'
+            and 'ML_REPLAY_DATA_PATH' not in data and 'ML_REPLAY_POLICY_PATH' not in data)
+
+
 def validate_materials(data, schedule):
-    if MATERIAL_KEYS.isdisjoint(data):
+    require(export_valid(data, schedule.run), "Invalid per-run export or material paths")
+    if HANDOFF_KEYS.isdisjoint(data):
         return
     require(schedule.first == datetime(2019, 11, 27, tzinfo=timezone.utc)
             and schedule.interval == timedelta(hours=6), "Unexpected scheduled replay window")
