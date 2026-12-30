@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: live-decision
+  namespace: default
+  labels:
+    app: live-decision
+spec:
+  # Staged only. The existing Spark writer still owns the output topic.
+  replicas: 0
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: live-decision
+  template:
+    metadata:
+      labels:
+        app: live-decision
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 90
+      imagePullSecrets:
+        - name: team5-dockerhub
+      containers:
+        - name: live-decision
+          image: seonghyeonjo2/final-project:data06-sha-3466142@sha256:b95fe4dc5037b61597c7c38a5770c698909cee6dd8b9cb630c26ac63eb4cb81c
+          imagePullPolicy: IfNotPresent
+          command: [python3, -u, /opt/data06/live_decision.py]
+          env:
+            - name: RUN_ID
+              valueFrom:
+                configMapKeyRef:
+                  name: live-web-20261214-run
+                  key: RUN_ID
+            - name: ACTION_TOPIC
+              valueFrom:
+                configMapKeyRef:
+                  name: live-web-20261214-run
+                  key: ACTION_TOPIC
+            - name: REFINED_TOPIC
+              valueFrom:
+                configMapKeyRef:
+                  name: live-web-20261214-run
+                  key: REFINED_TOPIC
+            - name: DATA06_DECISION_ID_RETENTION_SECONDS
+              valueFrom:
+                configMapKeyRef:
+                  name: nov-full-20261212-run
+                  key: DATA06_DECISION_ID_RETENTION_SECONDS
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+            - name: LIVE_STATE_TOPIC
+              value: live-judge-$(RUN_ID)
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
