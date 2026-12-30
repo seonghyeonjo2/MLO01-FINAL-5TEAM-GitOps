@@ -60,7 +60,9 @@ class Cutover(unittest.TestCase):
         raw = subprocess.check_output(['kubectl', 'kustomize', str(app)])
         doc, = yaml.safe_load_all(raw)
         gitops_check.live_decision([doc])
-        for field, value in [('replicas', 1), ('strategy', {'type': 'RollingUpdate'})]:
+        doc['spec']['replicas'] = 0
+        gitops_check.live_decision([doc])
+        for field, value in [('replicas', 2), ('strategy', {'type': 'RollingUpdate'})]:
             bad = yaml.safe_load(raw)
             bad['spec'][field] = value
             with self.assertRaises(ValueError):
@@ -79,6 +81,68 @@ class Cutover(unittest.TestCase):
         entries[0]['valueFrom']['configMapKeyRef']['name'] = 'redis-consumer-run'
         with self.assertRaises(ValueError):
             gitops_check.live_environment(entries)
+
+    def test_live_activation_requires_reviewed_run_and_layout(self):
+        import live_guard
+        raw = subprocess.check_output(['kubectl', 'kustomize', str(self.root/'apps/live-decision')])
+        doc = yaml.safe_load(raw)
+        spec = doc['spec']
+        spec['replicas'] = 1
+        with patch.dict(os.environ, CD_STREAM_RUN_ID='demo', CI_LIVE_ACTIVATION_SHA256=''):
+            with self.assertRaises(ValueError):
+                gitops_check.live_decision([doc])
+            os.environ['CI_LIVE_ACTIVATION_SHA256'] = live_guard.active_contract(doc)
+            gitops_check.live_decision([doc])
+            with patch.dict(os.environ, CD_STREAM_RUN_ID='other'), self.assertRaises(ValueError):
+                gitops_check.live_decision([doc])
+            for change in (dict(replicas=True), dict(replicas=2), dict(paused=True),
+                           dict(strategy={'type': 'RollingUpdate'}), dict(minReadySeconds=5)):
+                with patch.dict(spec, change), self.assertRaises(ValueError):
+                    gitops_check.live_decision([doc])
+            container = spec['template']['spec']['containers'][0]
+            with patch.dict(container, args=['--handoff']), self.assertRaises(ValueError):
+                gitops_check.live_decision([doc])
+            with patch.dict(container, image='latest'), self.assertRaises(ValueError):
+                gitops_check.live_decision([doc])
+
+    def test_verified_writer_cutover_matches_ci_contract(self):
+        from types import SimpleNamespace
+        import gitops_cutover
+        import live_guard
+        raw = subprocess.check_output(['kubectl', 'kustomize', str(self.root/'apps/live-decision')])
+        writer = yaml.safe_load(raw)
+        writer['spec']['replicas'] = 1
+        container = writer['spec']['template']['spec']['containers'][0]
+        image = container['image']
+        pos = {'0': 8}
+        handoff = dict(run='demo', journal='live-judge-demo', image=image, broker='b'*64, spark_next=pos,
+                       spark_stopped=True, checkpoint_preserved=True, ingress_paused=True, redis_db=1,
+                       redis_lag=0, spark_lag=0, isolation='read_committed',
+                       check_log="LIVE_HANDOFF_CHECKED 8 state_changes 2\nLIVE_HANDOFF_VERIFIED {'0': 8}")
+        report = dict(run='demo', journal=handoff['journal'], broker=handoff['broker'], owner='10.0.0.3',
+                      topic=live_guard.TOPICS[0], output=live_guard.TOPICS[1], bounds=[[0, 8]], cursor=[1, 2, pos],
+                      contract=['demo', *live_guard.TOPICS, 1, 60000, 'demo-kafka-judge'])
+        args = SimpleNamespace(app='live-decision', action='enable', revision='a'*40, check_refs=True,
+                               live=self.root/'live.json', rendered=self.root/'desired.yaml',
+                               worker_evidence=self.root/'worker.json')
+        args.rendered.write_text(yaml.safe_dump(writer))
+        writer['metadata']['generation'] = 2
+        writer['status'] = dict(readyReplicas=1, availableReplicas=1, updatedReplicas=1, observedGeneration=2)
+        old = dict(kind='Deployment', metadata=dict(name='live-spark-decision'), spec=dict(replicas=0))
+        pod = dict(kind='Pod', metadata=dict(name='new', uid='u', labels=dict(app='live-decision')),
+                   spec=dict(containers=[container]), status=dict(phase='Running', podIP=report['owner'],
+                   conditions=[dict(type='Ready', status='True')], containerStatuses=[dict(imageID=image)]))
+        args.live.write_text(json.dumps(dict(kind='List', items=[old, writer, pod])))
+        proof = dict(uid='u', revision=args.revision, report=report, handoff=handoff)
+        args.worker_evidence.write_text(json.dumps(proof))
+        with patch.dict(os.environ, CD_STREAM_RUN_ID='demo'):
+            pin = gitops_cutover.require_match(args, None)
+            with patch.dict(os.environ, CI_LIVE_ACTIVATION_SHA256=pin):
+                gitops_check.live_decision([yaml.safe_load(args.rendered.read_bytes())])
+            handoff['redis_lag'] = 1
+            args.worker_evidence.write_text(json.dumps(proof))
+            with self.assertRaises(ValueError):
+                gitops_cutover.require_match(args, None)
 
     def test_selected_images_and_next_job_templates(self):
         apps = ci.validate_cutover(self.root)
