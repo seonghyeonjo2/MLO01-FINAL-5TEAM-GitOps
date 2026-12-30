@@ -12,6 +12,10 @@ resources:
 # Use live Redis time for storefront traffic during background replay.
 configMapGenerator:
   - name: frontend-runtime
+    options:
+      annotations:
+        argocd.argoproj.io/sync-options: Prune=false
+        argocd.argoproj.io/compare-options: IgnoreExtraneous
     literals:
       # Refresh this origin when the Cloudflare Quick Tunnel changes.
       - DJANGO_PUBLIC_ORIGIN=https://dress-national-share-christopher.trycloudflare.com
