@@ -114,6 +114,55 @@ class Alignment(unittest.TestCase):
                     validate({**data, **invalid}, ReplaySchedule)
             validate({**data, path: "fixture", sha: "a"*64}, ReplaySchedule)
 
+    def test_rendered_split_mounts(self):
+        from pathlib import PurePosixPath
+        from types import SimpleNamespace
+        dag = ast.parse(self.maps["airflow-managed-dags"]["replay_automation.py"])
+        funcs = [f for f in dag.body if isinstance(f, ast.FunctionDef)
+                 and f.name in {"export_mounts", "publisher_env"}]
+        env = {"ML_REPLAY_COLLECT_CONFIG": "/opt/airflow/shared/retraining/plans/fixture-2.json"}
+        scope = dict(os=SimpleNamespace(environ=env), PurePosixPath=PurePosixPath,
+                     k8s=SimpleNamespace(V1VolumeMount=dict, V1EnvVar=dict))
+        exec(compile(ast.Module(body=funcs, type_ignores=[]), "<dag-helpers>", "exec"), scope)
+        history = "retraining/input/nov-full-20261212"
+        mounts = scope["export_mounts"]
+        self.assertNotIn(history, [m["sub_path"] for m in mounts("fixture-2")])
+        env["TRAINING_SOURCE"] = "/opt/airflow/shared/" + history
+        paths = {m["sub_path"]: m["read_only"] for m in mounts("fixture-2")}
+        self.assertTrue(paths[history])
+        self.assertFalse(paths["retraining/input/fixture-2"])
+        base = SimpleNamespace(env=[])
+        scope["publisher_env"](base)
+        pinned = {e["name"]: e["value"] for e in base.env}
+        self.assertEqual(pinned["ML_EXPECTED_TRAINING_SOURCE"], env["TRAINING_SOURCE"])
+        self.assertEqual(pinned["TRAINING_SOURCE"], env["TRAINING_SOURCE"])
+        self.assertEqual(pinned["ML_EXPECTED_COLLECT_CONFIG"], env["ML_REPLAY_COLLECT_CONFIG"])
+
+    def test_split_history_is_opt_in_and_separate(self):
+        sys.path.insert(0, str(ENCORE))
+        from mlops.replay_clock import ReplaySchedule
+        history = "nov-full-20261212"
+        root = "/opt/airflow/shared/retraining"
+        def settings(run):
+            catalog = f"{root}/exports/{run}"
+            path = f"{catalog}/_ml/{run}/HH/materials.json"
+            return dict(REPLAY_RUN_ID=run, REPLAY_FIRST_CUTOFF_UTC="2019-11-27T00:00:00Z",
+                        REPLAY_INTERVAL_HOURS="6", ML_REQUIRE_CUTOFF_MANIFESTS="1", MLFLOW_EXPERIMENT_ID="1",
+                        ML_REPLAY_AUTO_EXPORT="1", ML_REPLAY_CATALOG_ROOT=catalog,
+                        ML_REPLAY_MATERIALS_PATH=path, ML_REPLAY_MATERIALS_SHA256_PATH=path + ".sha256",
+                        ML_REPLAY_COLLECT_CONFIG=f"{root}/plans/{run}.json", TRAINING_SOURCE=f"{root}/input/{history}")
+
+        new = settings("fixture-2")
+        validate(new, ReplaySchedule)
+        validate(dict(settings(history), TRAINING_SOURCE=""), ReplaySchedule)
+        no_plan = new.copy()
+        del no_plan["ML_REPLAY_COLLECT_CONFIG"]
+        for invalid in (settings(history), no_plan, dict(new, TRAINING_SOURCE=root + "/input/other"),
+                        dict(new, ML_REPLAY_AUTO_EXPORT="0"), dict(new, ML_EXPECTED_TRAINING_SOURCE=""),
+                        dict(new, ML_EXPECTED_COLLECT_CONFIG="")):
+            with self.subTest(keys=list(invalid)), self.assertRaises(ValueError):
+                validate(invalid, ReplaySchedule)
+
     def test_materials_match_jenkins(self):
         sys.path[:0] = [str(ENCORE), str(ENCORE / "infra/srcs/kubernetes/ci-cd/argocd")]
         from mlops.replay_clock import ReplaySchedule

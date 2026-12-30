@@ -15,9 +15,11 @@ MATERIALS = "ML_REPLAY_MATERIALS_PATH"
 CHECKSUM = "ML_REPLAY_MATERIALS_SHA256"
 MARKER = "ML_REPLAY_MATERIALS_SHA256_PATH"
 HANDOFF_KEYS = {MATERIALS, CHECKSUM, MARKER}
-MATERIAL_KEYS = HANDOFF_KEYS | {"ML_REPLAY_COLLECT_CONFIG", "ML_REPLAY_AUTO_EXPORT", "ML_REPLAY_CATALOG_ROOT",
+MATERIAL_KEYS = HANDOFF_KEYS | {"TRAINING_SOURCE", "ML_REPLAY_COLLECT_CONFIG", "ML_REPLAY_AUTO_EXPORT", "ML_REPLAY_CATALOG_ROOT",
                                "ML_REPLAY_DATA_PATH", "ML_REPLAY_POLICY_PATH"}
 SHARED = PurePosixPath("/opt/airflow/shared")
+HISTORY_RUN = "nov-full-20261212"
+HISTORY_PATH = str(SHARED / "retraining" / "input" / HISTORY_RUN)
 
 
 MULTI_NAMESPACE = "AIRFLOW__KUBERNETES_EXECUTOR__MULTI_NAMESPACE_MODE"
@@ -44,6 +46,9 @@ def material_path(value, root):
 
 def export_valid(data, run):
     flag = data.get('ML_REPLAY_AUTO_EXPORT', '0')
+    history = data.get("TRAINING_SOURCE")
+    if history and (history != HISTORY_PATH or run == HISTORY_RUN or not data.get("ML_REPLAY_COLLECT_CONFIG")):
+        return False
     if 'ML_REPLAY_COLLECT_CONFIG' in data:
         plan = f'/opt/airflow/shared/retraining/plans/{run}.json'
         if flag != '1' or data['ML_REPLAY_COLLECT_CONFIG'] != plan:
@@ -87,7 +92,8 @@ def validate(data, schedule):
     missing = [k for k in REPLAY_FIELDS if not data.get(k, "").strip()]
     if missing:
         raise MissingReplayFields(", ".join(missing))
-    require(not {COMMIT, OUTPUT, *EXECUTOR_KEYS}.intersection(data)
+    require(not {COMMIT, OUTPUT, "ML_EXPECTED_TRAINING_SOURCE", "ML_EXPECTED_COLLECT_CONFIG",
+                 *EXECUTOR_KEYS}.intersection(data)
             and not any(k.startswith(MULTI_NAMESPACE) for k in data), "Runtime overrides managed fields")
     require(data.get("ML_REQUIRE_CUTOFF_MANIFESTS") == "1", "Cutoff manifests required")
     require(data.get("MLFLOW_EXPERIMENT_ID", "").strip(), "Missing MLflow experiment")

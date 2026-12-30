@@ -200,3 +200,29 @@ python -B validation/airflow-ml/check_runtime.py <엔코아_저장소_경로> < 
 3. 엔코아 data-pipeline/docs/collect329.md를 따라 plans/RUN.json을 준비한다. responses와 summary는 각각 /opt/airflow/shared/retraining/requests/RUN/responses.jsonl 및 같은 폴더의 summary.json으로 지정한다. 월말 완료 기록, 원본 파티션 범위, 고정된 Delta 버전 또는 해시 검증 Parquet, 관심 배치, 표본 manifest 및 4개 감사 기록이 필요하다. 실제 키는 계획에 기록하지 않는다.
 4. 기존 자동 게시 설정(ML_REPLAY_AUTO_EXPORT=1, ML_REQUIRE_CUTOFF_MANIFESTS=1, 실행별 카탈로그와 목록·체크섬 경로)에 외부 airflow-training의 ML_REPLAY_COLLECT_CONFIG=/opt/airflow/shared/retraining/plans/RUN.json을 추가한다. 워커와 스케줄러에 동일한 값을 제공한다. 하드링크와 충분한 공간을 지원하는 PVC에서 input/RUN, prepared/RUN, exports/RUN과 정책·목록 경로를 먼저 준비한다.
 5. close_day 이후 월말 마감과 재개를 확인한 export_retraining만 input/RUN에 추가로 쓴다. 수집 결과 collection.json과 exports/RUN/data.json.sha256을 확인한다. 실패하면 후속 refresh_materials와 학습을 진행하지 않는다. 이 설정은 재생이나 외부 서비스 실행을 시작하지 않는다.
+
+### #529 신규 재생의 학습·평가 입력 분리
+
+기존 #279·#283 시험과 전체 월간 수집에서는 `TRAINING_SOURCE`를 추가하지 않는다.
+아래 값은 신규 재생 전용 외부 `airflow-training`의 설정 예시다. RUN은 새 재생 ID로 모두 치환한다.
+기존 실행의 설정을 덮어쓰거나 이 예시로 ConfigMap 전체를 교체하지 않는다.
+
+```yaml
+REPLAY_RUN_ID: "RUN"
+REPLAY_FIRST_CUTOFF_UTC: "2019-11-27T00:00:00Z"
+REPLAY_INTERVAL_HOURS: "6"
+ML_REQUIRE_CUTOFF_MANIFESTS: "1"
+ML_REPLAY_AUTO_EXPORT: "1"
+ML_REPLAY_COLLECT_CONFIG: /opt/airflow/shared/retraining/plans/RUN.json
+ML_REPLAY_CATALOG_ROOT: /opt/airflow/shared/retraining/exports/RUN
+ML_REPLAY_MATERIALS_PATH: /opt/airflow/shared/retraining/exports/RUN/_ml/RUN/HH/materials.json
+ML_REPLAY_MATERIALS_SHA256_PATH: /opt/airflow/shared/retraining/exports/RUN/_ml/RUN/HH/materials.json.sha256
+TRAINING_SOURCE: /opt/airflow/shared/retraining/input/nov-full-20261212
+```
+
+- 기존 실험 ID 등 필수 설정을 포함해 위의 `check_runtime.py`로 검사한다. HH는 마감별 선택을 위한 표기다.
+- 계획 파일은 `{"replay_run_id":"RUN","start":"2019-11-26T23:50:00Z","auto_plan":true}` 형식으로 준비한다.
+  이전 학습 입력과 신규 평가 입력은 서로 다른 실행 ID를 사용한다. 이전 학습 폴더는 게시 태스크에서 읽기 전용이다.
+- `ML_EXPECTED_TRAINING_SOURCE`와 `ML_EXPECTED_COLLECT_CONFIG`는 DAG가 설정한다. 외부 설정에 지정하지 않는다.
+- 적용 전에 제어부와 ML 워커 이미지의 호환성 및 게시 digest, PVC 경로와 권한, 실행 중인 작업 유무를 확인한다.
+  DAG 사본을 갱신해도 외부 설정과 이미지가 자동으로 바뀌지는 않는다.
