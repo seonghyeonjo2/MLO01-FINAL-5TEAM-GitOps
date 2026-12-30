@@ -44,7 +44,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-5091f88@sha256:11819840b9a3e6933f64206571ba2b3923c7e7d9f99edd50bcf8f2e2cf364f7d
+          image: seonghyeonjo2/final-project:web-sha-1ad9384@sha256:f70bd6844756481110e5d2f26fe654cfbd66d648bb550ac90ac718e76ab417cb
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -79,7 +79,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:web-sha-5091f88@sha256:11819840b9a3e6933f64206571ba2b3923c7e7d9f99edd50bcf8f2e2cf364f7d
+          image: seonghyeonjo2/final-project:web-sha-1ad9384@sha256:f70bd6844756481110e5d2f26fe654cfbd66d648bb550ac90ac718e76ab417cb
           # Optional references keep the storefront usable before test credentials exist.
           # When enabled, block readiness before serving requests with a bad configuration.
           startupProbe:
