@@ -6,8 +6,7 @@ metadata:
   labels:
     app: live-decision
 spec:
-  # Staged only. The existing Spark writer still owns the output topic.
-  replicas: 0
+  replicas: 1
   strategy:
     type: Recreate
   selector:
