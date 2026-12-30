@@ -21,7 +21,7 @@ spec:
       containers:
         - name: feedback
           # Use the image's /opt/data06 code without ConfigMap overrides.
-          image: seonghyeonjo2/final-project:spark-stream-sha-058ed6f@sha256:89c7f48bde4b33ceacb62966b7cd150711bcb5fc914923067799ef14b06d0f17
+          image: seonghyeonjo2/final-project:spark-stream-sha-5091f88@sha256:15375524be284a074976bb25674060b8663bec6b36595e83008447e72e355e78
           imagePullPolicy: IfNotPresent
           command:
             - python3

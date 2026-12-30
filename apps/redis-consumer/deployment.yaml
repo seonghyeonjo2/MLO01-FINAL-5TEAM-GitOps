@@ -18,7 +18,7 @@ spec:
       - name: team5-dockerhub
       containers:
       - name: redis-consumer
-        image: seonghyeonjo2/final-project:data06-sha-38d0e69@sha256:1712f3a3f3062e29b50b933b917472fdd09eba0e35bb06ed6571ffa97aef432c
+        image: seonghyeonjo2/final-project:data06-sha-5091f88@sha256:151058bd53dd41f568e4a30914cc7ea0317f4d61056f349e7c28aa2776a201e2
         command:
         - python3
         - -u

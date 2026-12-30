@@ -7,7 +7,7 @@ configMapGenerator:
     options:
       disableNameSuffixHash: true
     literals:
-      - image=seonghyeonjo2/final-project:daily-batch-v1@sha256:1990c3911c5ca6054d75de5668fa7a5de11f8b31779422dd03fde4ac53fd9b37
+      - image=seonghyeonjo2/final-project:daily-batch-sha-5091f88@sha256:d8416942b6d64a0776dd2802211d92870859d46966af0a5f12edc211c29fe2ce
     files:
       - job.yaml=job.yaml.txt
 replacements:
