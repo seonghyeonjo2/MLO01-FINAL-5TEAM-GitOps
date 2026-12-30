@@ -24,6 +24,37 @@ class Cutover(unittest.TestCase):
         self.enterContext(patch.object(release, 'K8S', self.root / 'no-legacy-yaml'))
         self.enterContext(patch.object(check, 'K8S', self.root / 'no-legacy-yaml'))
 
+    def test_payment_secret_gate(self):
+        import external_refs as refs
+        app = self.root / "apps/frontend"
+        config = app / "kustomization.yaml"
+        rules = yaml.safe_load((self.root / "migration/ownership/sources.yaml").read_bytes())
+        raw = config.read_text(encoding="utf8")
+        for flag in ("0", "1"):
+            config.write_text(raw.replace("TOSS_ENABLED=0", "TOSS_ENABLED=" + flag)
+                              .replace("TOSS_ENABLED=1", "TOSS_ENABLED=" + flag), encoding="utf8")
+            docs = list(yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(app)])))
+            rendered = {"frontend": docs}
+            self.assertEqual(refs.payment_mode(rendered), flag)
+            needed = refs.requirements(rendered, rules)
+            payment = {k: v for k, v in needed.items() if k[1] == "frontend-toss-test"}
+            if flag == "0":
+                self.assertFalse(payment)
+                continue
+            keys = {"TOSS_CLIENT_KEY", "TOSS_SECRET_KEY"}
+            self.assertEqual(payment, {("secret", "frontend-toss-test", False): keys})
+            for missing in (set(), {"TOSS_CLIENT_KEY"}, {"TOSS_SECRET_KEY"}):
+                with self.assertRaises(ValueError):
+                    refs.verify(payment, lambda *_: missing)
+            self.assertEqual(refs.verify(payment, lambda *_: keys), [])
+            deployment, = [doc for doc in docs if doc["kind"] == "Deployment"]
+            containers = deployment["spec"]["template"]["spec"]["containers"]
+            django, = [c for c in containers if c["name"] == "django"]
+            secret, = [e for e in django["env"] if e["name"] == "TOSS_SECRET_KEY"]
+            secret["valueFrom"]["secretKeyRef"]["name"] = "frontend-env"
+            with self.assertRaises(ValueError):
+                refs.requirements(rendered, rules)
+
     def test_dormant_live_decision(self):
         app = self.root / 'apps/live-decision'
         raw = subprocess.check_output(['kubectl', 'kustomize', str(app)])
@@ -34,7 +65,8 @@ class Cutover(unittest.TestCase):
             bad['spec'][field] = value
             with self.assertRaises(ValueError):
                 gitops_check.live_decision([bad])
-        for key, value in [('args', ['--handoff', '{}']), ('image', 'consumer:latest'),
+        for key, value in [('args', ['--handoff', '{}']), ('args', ['--retained-handoff', '--check-handoff']),
+                           ('image', 'consumer:latest'),
                            ('command', ['python3', 'stream.py']), ('envFrom', [{'configMapRef': {'name': 'x'}}])]:
             bad = yaml.safe_load(raw)
             bad['spec']['template']['spec']['containers'][0][key] = value

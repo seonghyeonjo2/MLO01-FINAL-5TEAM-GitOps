@@ -56,6 +56,18 @@ spec:
             - secretRef:
                 name: backend-env
           env:
+            - name: CHAT_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CHAT_ENABLED}
+            - name: CHAT_ASSETS
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CHAT_ASSETS}
+            - name: CHAT_DAILY_ROOT
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CHAT_DAILY_ROOT}
+            - name: CHAT_LOG_DIR
+              valueFrom:
+                configMapKeyRef: {name: backend-runtime, key: CHAT_LOG_DIR}
             - name: REC_HOME_EXPLORATION_ENABLED
               valueFrom:
                 configMapKeyRef: {name: backend-runtime, key: REC_HOME_EXPLORATION_ENABLED}
