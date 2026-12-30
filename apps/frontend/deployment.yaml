@@ -44,7 +44,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-5091f88@sha256:11819840b9a3e6933f64206571ba2b3923c7e7d9f99edd50bcf8f2e2cf364f7d
+          image: seonghyeonjo2/final-project:web-sha-1ad9384@sha256:f70bd6844756481110e5d2f26fe654cfbd66d648bb550ac90ac718e76ab417cb
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -79,7 +79,39 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:web-sha-5091f88@sha256:11819840b9a3e6933f64206571ba2b3923c7e7d9f99edd50bcf8f2e2cf364f7d
+          image: seonghyeonjo2/final-project:web-sha-1ad9384@sha256:f70bd6844756481110e5d2f26fe654cfbd66d648bb550ac90ac718e76ab417cb
+          # Optional references keep the storefront usable before test credentials exist.
+          # When enabled, block readiness before serving requests with a bad configuration.
+          startupProbe:
+            exec:
+              command:
+                - python
+                - -B
+                - -c
+                - |
+                  import os, re, sys
+                  if os.environ.get("TOSS_ENABLED") == "0":
+                      sys.exit(0)
+                  try:
+                      import django
+                      os.environ["DJANGO_SETTINGS_MODULE"] = "cartsite.settings"
+                      django.setup()
+                      from django.conf import settings
+                      from django.http.request import validate_host
+                      from store.payments import credentials, enabled
+                      origin = settings.PAYMENT_PUBLIC_ORIGIN
+                      client, secret = credentials()
+                      valid = (os.environ.get("TOSS_ENABLED") == "1" and enabled()
+                               and re.fullmatch(r"test_ck_[A-Za-z0-9_-]+", client)
+                               and re.fullmatch(r"test_sk_[A-Za-z0-9_-]+", secret)
+                               and origin.startswith("https://") and origin in settings.CSRF_TRUSTED_ORIGINS
+                               and validate_host(origin[8:].split(":")[0], settings.ALLOWED_HOSTS))
+                  except Exception:
+                      valid = False
+                  sys.exit(0 if valid else 1)
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 6
           ports:
             - name: gunicorn
               containerPort: 8000
@@ -87,6 +119,21 @@ spec:
             - secretRef:
                 name: frontend-env
           env:
+            - name: TOSS_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: TOSS_ENABLED}
+            - name: TOSS_CLIENT_KEY
+              valueFrom:
+                secretKeyRef: {name: frontend-toss-test, key: TOSS_CLIENT_KEY, optional: true}
+            - name: TOSS_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: frontend-toss-test, key: TOSS_SECRET_KEY, optional: true}
+            - name: DJANGO_PUBLIC_ORIGIN
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: DJANGO_PUBLIC_ORIGIN}
+            - name: CHAT_ENABLED
+              valueFrom:
+                configMapKeyRef: {name: frontend-runtime, key: CHAT_ENABLED}
             - name: REC_HOME_EXPLORATION_ENABLED
               valueFrom:
                 configMapKeyRef: {name: frontend-runtime, key: REC_HOME_EXPLORATION_ENABLED}

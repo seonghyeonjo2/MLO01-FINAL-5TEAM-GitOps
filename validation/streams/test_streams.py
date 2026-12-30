@@ -40,6 +40,7 @@ class StreamMigration(unittest.TestCase):
             shutil.copytree(ROOT/'apps'/directory, self.root/'apps'/directory)
         result = receipt('redis-consumer', 'spark', 'spark-decision', feedback=True)
         result['gitops_revision'] = 'b' * 40
+        persist_scope(self, result)
         plan = release.preview(release.build_plan(result, streams=True, feedback=False,
                                                   profile='spark-nov-full'))
         self.assertEqual(plan['applications']['feedback-bronze-1216']['action'], 'guarded')
@@ -539,7 +540,7 @@ class StreamMigration(unittest.TestCase):
 if __name__ == '__main__':
     root = Path(sys.argv.pop(1)).resolve()
     sys.path.insert(0, str(root/'infra/srcs/kubernetes/ci-cd/dispatcher/tests'))
-    from test_release import receipt, release
+    from test_release import persist_scope, receipt, release
     import gitops_cutover
     import gitops_main
     import stream_guard as guard

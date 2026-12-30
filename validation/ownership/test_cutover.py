@@ -24,6 +24,62 @@ class Cutover(unittest.TestCase):
         self.enterContext(patch.object(release, 'K8S', self.root / 'no-legacy-yaml'))
         self.enterContext(patch.object(check, 'K8S', self.root / 'no-legacy-yaml'))
 
+    def test_payment_secret_gate(self):
+        import external_refs as refs
+        app = self.root / "apps/frontend"
+        config = app / "kustomization.yaml"
+        rules = yaml.safe_load((self.root / "migration/ownership/sources.yaml").read_bytes())
+        raw = config.read_text(encoding="utf8")
+        for flag in ("0", "1"):
+            config.write_text(raw.replace("TOSS_ENABLED=0", "TOSS_ENABLED=" + flag)
+                              .replace("TOSS_ENABLED=1", "TOSS_ENABLED=" + flag), encoding="utf8")
+            docs = list(yaml.safe_load_all(subprocess.check_output(["kubectl", "kustomize", str(app)])))
+            rendered = {"frontend": docs}
+            self.assertEqual(refs.payment_mode(rendered), flag)
+            needed = refs.requirements(rendered, rules)
+            payment = {k: v for k, v in needed.items() if k[1] == "frontend-toss-test"}
+            if flag == "0":
+                self.assertFalse(payment)
+                continue
+            keys = {"TOSS_CLIENT_KEY", "TOSS_SECRET_KEY"}
+            self.assertEqual(payment, {("secret", "frontend-toss-test", False): keys})
+            for missing in (set(), {"TOSS_CLIENT_KEY"}, {"TOSS_SECRET_KEY"}):
+                with self.assertRaises(ValueError):
+                    refs.verify(payment, lambda *_: missing)
+            self.assertEqual(refs.verify(payment, lambda *_: keys), [])
+            deployment, = [doc for doc in docs if doc["kind"] == "Deployment"]
+            containers = deployment["spec"]["template"]["spec"]["containers"]
+            django, = [c for c in containers if c["name"] == "django"]
+            secret, = [e for e in django["env"] if e["name"] == "TOSS_SECRET_KEY"]
+            secret["valueFrom"]["secretKeyRef"]["name"] = "frontend-env"
+            with self.assertRaises(ValueError):
+                refs.requirements(rendered, rules)
+
+    def test_dormant_live_decision(self):
+        app = self.root / 'apps/live-decision'
+        raw = subprocess.check_output(['kubectl', 'kustomize', str(app)])
+        doc, = yaml.safe_load_all(raw)
+        gitops_check.live_decision([doc])
+        for field, value in [('replicas', 1), ('strategy', {'type': 'RollingUpdate'})]:
+            bad = yaml.safe_load(raw)
+            bad['spec'][field] = value
+            with self.assertRaises(ValueError):
+                gitops_check.live_decision([bad])
+        for key, value in [('args', ['--handoff', '{}']), ('args', ['--retained-handoff', '--check-handoff']),
+                           ('image', 'consumer:latest'),
+                           ('command', ['python3', 'stream.py']), ('envFrom', [{'configMapRef': {'name': 'x'}}])]:
+            bad = yaml.safe_load(raw)
+            bad['spec']['template']['spec']['containers'][0][key] = value
+            with self.assertRaises(ValueError):
+                gitops_check.live_decision([bad])
+        entries = doc['spec']['template']['spec']['containers'][0]['env']
+        for invalid in (entries[::-1], entries + entries[:1], entries[:-1]):
+            with self.assertRaises(ValueError):
+                gitops_check.live_environment(invalid)
+        entries[0]['valueFrom']['configMapKeyRef']['name'] = 'redis-consumer-run'
+        with self.assertRaises(ValueError):
+            gitops_check.live_environment(entries)
+
     def test_selected_images_and_next_job_templates(self):
         apps = ci.validate_cutover(self.root)
         before = gitops_check.validate(self.root)
@@ -31,7 +87,7 @@ class Cutover(unittest.TestCase):
                 'day-close', 'airflow', 'airflow-task', 'mlflow')
         rules = detect_changes.load_rules()
         scoped = dict(rules, pipelines={job: rules['pipelines'][job] for job in jobs})
-        plan = detect_changes.plan([], scoped, full=True, present=set())
+        plan = detect_changes.plan([], scoped, full=True, present=set(), gitops_apps=apps)
         self.assertEqual(set(plan['ci']['builds']), set(jobs))
         head = 'f' * 40
         plan.update(head=head, base='b'*40, gitops_revision='a'*40, gitops_manual_review=[])
@@ -40,8 +96,13 @@ class Cutover(unittest.TestCase):
         receipts = {job: f'sha256:{i:064x}' for i, job in enumerate(plan['tags'], 1)}
         candidate = ci.candidate(plan, receipts, True)
         expected_apps = {'frontend', 'backend', 'conversion-request-worker', 'cart-worker', 'mlflow',
-                         'redis-consumer', 'replay', 'day-close', 'airflow', 'airflow-task-release'}
-        # Exercise the actual default before opting this synthetic release into all ten apps.
+                         'live-decision', 'redis-consumer', 'replay', 'day-close', 'airflow', 'airflow-task-release'}
+        # Use a temporary publication ledger, never the Jenkins volume.
+        import pending_cd
+        ledger = self.root / 'ci-ledger'
+        ledger.mkdir()
+        self.enterContext(patch.object(pending_cd, 'CI_ROOT', ledger))
+        pending_cd.success.update(ledger, 'ci', 1, pending_cd.success.published(candidate))
         os.environ.pop('CD_BACKEND_ONLY_REVISION', None)
         os.environ.pop('CD_GITOPS_IMAGE_APPS', None)
         default = release.build_plan(candidate, feedback=False, streams=True, profile='spark-nov-full')

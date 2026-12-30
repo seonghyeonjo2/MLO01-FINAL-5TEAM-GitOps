@@ -9,6 +9,7 @@ applications:
   airflow-task-release: apps/airflow-task-release
   mlflow: apps/mlflow
   redis-consumer: apps/redis-consumer
+  live-decision: apps/live-decision
   spark-nov-full: apps/spark
   delta: apps/delta
   feedback-bronze-1216: apps/feedback
@@ -28,6 +29,7 @@ configMaps:
 externalConfigMaps:
   kubernetes: [kube-root-ca.crt]
   airflow: [airflow-dag, airflow-training, trial-279-dag-source, trial-279-templates]
+  live: [live-web-20261214-run]
   pipeline: [pipeline-config, redis-consumer-run, nov-full-20261212-run, delta-storage, spark-streaming-resources]
   runtimeMounts:
     - screen-live-clock-0756393dad8d
