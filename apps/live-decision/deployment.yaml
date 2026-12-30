@@ -24,7 +24,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: live-decision
-          image: seonghyeonjo2/final-project:data06-sha-3466142@sha256:b95fe4dc5037b61597c7c38a5770c698909cee6dd8b9cb630c26ac63eb4cb81c
+          image: seonghyeonjo2/final-project:data06-sha-1ad9384@sha256:1b172cf8dd35bb0d504a78013bb29d1ac73e97c90f1275257f45f9ad654c2939
           imagePullPolicy: IfNotPresent
           command: [python3, -u, /opt/data06/live_decision.py]
           env:

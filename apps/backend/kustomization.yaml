@@ -12,6 +12,10 @@ resources:
 # Only the legacy model uses this selection. New bundles include their own file.
 configMapGenerator:
   - name: backend-runtime
+    options:
+      annotations:
+        argocd.argoproj.io/sync-options: Prune=false
+        argocd.argoproj.io/compare-options: IgnoreExtraneous
     literals:
       - CHAT_ENABLED=0
       - CHAT_ASSETS=/mnt/chat
