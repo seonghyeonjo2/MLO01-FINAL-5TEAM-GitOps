@@ -72,7 +72,7 @@ def consumer_brokers():
     consumer, = [c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "redis-consumer"]
     for key in ("RUN_ID", "ACTION_TOPIC", "REFINED_TOPIC", "DATA06_REPLAY_SPEED"):
         item, = [e for e in consumer["env"] if e["name"] == key]
-        ref = dict(name="nov-full-20261212-run", key=key)
+        ref = dict(name="redis-consumer-run", key=key)
         require(item == dict(name=key, valueFrom=dict(configMapKeyRef=ref)), "Unexpected consumer settings source")
     entry, = [e for e in consumer["env"] if e["name"] == "KAFKA_BOOTSTRAP_SERVERS"]
     return entry["value"]

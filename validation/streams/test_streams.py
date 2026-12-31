@@ -176,7 +176,7 @@ class StreamMigration(unittest.TestCase):
             env = {v['name']: v for v in c['env']}
             for key in ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_STARTING_OFFSETS_JSON'):
                 self.assertEqual(env[key]['valueFrom']['configMapKeyRef'],
-                                 {'name': 'nov-full-20261212-run', 'key': key})
+                                 {'name': 'redis-consumer-run' if role == 'data06' else 'nov-full-20261212-run', 'key': key})
             if role == 'spark-stream':
                 self.assertEqual(env['DELTA_IMAGE']['value'], c['image'])
                 self.assertEqual(env['DATA06_CHECKPOINT_ROOT']['valueFrom']['configMapKeyRef'],
@@ -205,7 +205,7 @@ class StreamMigration(unittest.TestCase):
         for key in ('RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC', 'DATA06_STARTING_OFFSETS_JSON',
                     'DATA06_REPLAY_SPEED', 'DATA06_DECISION_ID_RETENTION_SECONDS'):
             self.assertEqual(env[key]['valueFrom'], {
-                'configMapKeyRef': {'name': 'nov-full-20261212-run', 'key': key}})
+                'configMapKeyRef': {'name': 'redis-consumer-run', 'key': key}})
         self.assertEqual(list(env), [
             'KAFKA_BOOTSTRAP_SERVERS', 'DATA06_REDIS_URL', 'DATA06_INTEREST_STORAGE_FORMAT',
             'DATA06_USER_STATE_STORAGE_FORMAT', 'RUN_ID', 'ACTION_TOPIC', 'REFINED_TOPIC',

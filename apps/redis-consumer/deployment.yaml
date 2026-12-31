@@ -65,32 +65,32 @@ spec:
           valueFrom:
             configMapKeyRef:
               key: RUN_ID
-              name: nov-full-20261212-run
+              name: redis-consumer-run
         - name: ACTION_TOPIC
           valueFrom:
             configMapKeyRef:
               key: ACTION_TOPIC
-              name: nov-full-20261212-run
+              name: redis-consumer-run
         - name: REFINED_TOPIC
           valueFrom:
             configMapKeyRef:
               key: REFINED_TOPIC
-              name: nov-full-20261212-run
+              name: redis-consumer-run
         - name: DATA06_REPLAY_SPEED
           valueFrom:
             configMapKeyRef:
               key: DATA06_REPLAY_SPEED
-              name: nov-full-20261212-run
+              name: redis-consumer-run
         - name: DATA06_DECISION_ID_RETENTION_SECONDS
           valueFrom:
             configMapKeyRef:
               key: DATA06_DECISION_ID_RETENTION_SECONDS
-              name: nov-full-20261212-run
+              name: redis-consumer-run
         - name: DATA06_STARTING_OFFSETS_JSON
           valueFrom:
             configMapKeyRef:
               key: DATA06_STARTING_OFFSETS_JSON
-              name: nov-full-20261212-run
+              name: redis-consumer-run
         volumeMounts:
         - name: state
           mountPath: /state
