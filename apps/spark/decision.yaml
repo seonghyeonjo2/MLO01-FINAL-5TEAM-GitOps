@@ -152,7 +152,7 @@ spec:
               fieldPath: metadata.name
               apiVersion: v1
         - name: SPARK_IMAGE
-          value: &sparkImage seonghyeonjo2/final-project:spark-decision-313-483bbb95-d49cc49a@sha256:9ae893cd19eaeb1b141baace730980579af997690c4fb54f31fd5e7a3bd3cae8
+          value: &sparkImage seonghyeonjo2/final-project:spark-decision-sha-7c986e8@sha256:567271a859fcd3c0b938ac78e1976124fda1415ee62952d2be86ce35d8d96d8f
         - name: KAFKA_BOOTSTRAP_SERVERS
           value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
         - name: DATA06_CHECKPOINT_ROOT
