@@ -7,7 +7,7 @@ configMapGenerator:
     options:
       disableNameSuffixHash: true
     literals:
-      - image=seonghyeonjo2/final-project:airflow-task-sha-e3bf88a@sha256:bc5de6e330a67f2fe233562c2608fd9ad6219518dc27502bedd86b05cf695cb0
+      - image=seonghyeonjo2/final-project:airflow-task-sha-08297bd@sha256:57250e252b44b222967c607e0d2071ba36af2c8beeb5abbb7774e4dbc1ceb5bb
     files:
       - daily-task.yaml=pod-template.yaml.txt
 replacements:

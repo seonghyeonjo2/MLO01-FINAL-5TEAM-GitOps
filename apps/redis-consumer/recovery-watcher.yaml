@@ -20,7 +20,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: watcher
-          image: seonghyeonjo2/final-project:data06-sha-e3bf88a@sha256:8411e6c99a58ba8926ec04c9dde3ebe4cad3f6b6a85796339a3ff3b96e051501
+          image: seonghyeonjo2/final-project:data06-sha-08297bd@sha256:979d426f08847b239b2ab54edd2111fcae23ba6a0d0c70693452c2b182b2359e
           securityContext:
             runAsUser: 185
             runAsGroup: 0
