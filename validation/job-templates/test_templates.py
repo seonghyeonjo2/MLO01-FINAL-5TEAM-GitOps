@@ -42,7 +42,7 @@ class Templates(unittest.TestCase):
             self.assertEqual(yaml.safe_load(data["job.yaml"]), original)
 
     def test_preflight(self):
-        maps = {"redis-consumer-run": self.settings, "nov-full-20261212-run": self.settings.copy()}
+        maps = {"redis-consumer-run": self.settings, "offline-01-run": self.settings.copy()}
         with self.assertRaises(ValueError):
             check_replay_inputs(maps, "offline-01")
         maps["pipeline-config"] = {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}
@@ -50,14 +50,16 @@ class Templates(unittest.TestCase):
             check_replay_inputs(maps, "offline-01")
         maps["airflow-training"] = {"REPLAY_RUN_ID": "offline-01"}
         check_replay_inputs(maps, "offline-01")
+        with self.assertRaises(ValueError):
+            check_replay_inputs({**maps, "offline-01-run": {}, "nov-full-20261212-run": self.settings}, "offline-01")
         for key in self.settings:
-            maps["nov-full-20261212-run"] = {**self.settings, key: "different"}
+            maps["offline-01-run"] = {**self.settings, key: "different"}
             with self.assertRaises(ValueError):
                 check_replay_inputs(maps, "offline-01")
 
     def test_real_consumer_render_and_offline_inventory(self):
         brokers = consumer_brokers()
-        maps = {"redis-consumer-run": self.settings, "nov-full-20261212-run": self.settings.copy(),
+        maps = {"redis-consumer-run": self.settings, "offline-01-run": self.settings.copy(),
                 "airflow-training": {"REPLAY_RUN_ID": "offline-01"},
                 "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": ",".join(reversed(brokers.split(",")))}}
         import subprocess
@@ -76,7 +78,7 @@ class Templates(unittest.TestCase):
     def test_run_ids_and_duplicate_inputs(self):
         for value in ("current", "base", "ends-", "-start", "a"*64, "a/b", ""):
             run = dict(self.settings, RUN_ID=value)
-            maps = {"redis-consumer-run": run, "nov-full-20261212-run": run.copy(),
+            maps = {"redis-consumer-run": run, "offline-01-run": run.copy(),
                     "airflow-training": {"REPLAY_RUN_ID": value},
                     "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
             with self.subTest(run=value), self.assertRaises(ValueError):
@@ -157,7 +159,7 @@ class Templates(unittest.TestCase):
     def test_input_boundaries(self):
         for speed in ("0", "-1", "nan", "inf", "1", "17.99", "18", "40"):
             run = dict(self.settings, DATA06_REPLAY_SPEED=speed)
-            maps = {"redis-consumer-run": run, "nov-full-20261212-run": run.copy(),
+            maps = {"redis-consumer-run": run, "offline-01-run": run.copy(),
                     "airflow-training": {"REPLAY_RUN_ID": run["RUN_ID"]},
                     "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
             try:
@@ -168,7 +170,7 @@ class Templates(unittest.TestCase):
             else:
                 check_replay_inputs(maps, run["RUN_ID"])
         for value in (" ", "fake-in", "not a topic"):
-            for key in ("redis-consumer-run", "nov-full-20261212-run"):
+            for key in ("redis-consumer-run", "offline-01-run"):
                 maps[key].update(DATA06_REPLAY_SPEED="1", REFINED_TOPIC=value)
             with self.assertRaises(ValueError):
                 check_replay_inputs(maps, run["RUN_ID"])

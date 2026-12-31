@@ -139,10 +139,10 @@ def check_replay_inputs(maps, approved_id):
     brokers = maps.get("pipeline-config", {}).get("KAFKA_BOOTSTRAP_SERVERS")
     require(broker_set(brokers) == broker_set(consumer_brokers()), "Replay and consumer brokers differ")
     run = maps.get("redis-consumer-run", {})
-    active = maps.get("nov-full-20261212-run", {})
     require(isinstance(approved_id, str) and re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", approved_id)
             and approved_id not in {"current", "base"} and run.get("RUN_ID") == approved_id
             and maps.get("airflow-training", {}).get("REPLAY_RUN_ID") == approved_id, "Unexpected replay ID")
+    active = maps.get(approved_id + "-run", {})
     for key in ("RUN_ID", "ACTION_TOPIC", "REFINED_TOPIC", "DATA06_REPLAY_SPEED"):
         require(isinstance(run.get(key), str) and run[key].strip() and run[key] == active.get(key),
                 "Replay settings differ: " + key)
