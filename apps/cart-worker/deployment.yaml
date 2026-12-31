@@ -34,7 +34,7 @@ spec:
         - name: team5-dockerhub
       containers:
         - name: cart-worker
-          image: seonghyeonjo2/final-project:web-sha-e3bf88a@sha256:8fbcd46930ea51fc2e82a906b29a112ccecb94951b68c95ca062fb017dfb4e48
+          image: seonghyeonjo2/final-project:web-sha-08297bd@sha256:7923d2d8d19850c9436bbd1c7bb1ae34b48d54df21da8e646ad6b6aaeb80840b
           command: ["python", "manage.py", "run_cart_worker"]
           envFrom:
             - secretRef:
