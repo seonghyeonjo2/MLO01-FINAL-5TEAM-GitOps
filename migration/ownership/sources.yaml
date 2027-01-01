@@ -10,6 +10,7 @@ applications:
   mlflow: apps/mlflow
   redis-consumer: apps/redis-consumer
   live-decision: apps/live-decision
+  live-redis-consumer: apps/live-redis-consumer
   spark-nov-full: apps/spark
   delta: apps/delta
   feedback-bronze-1216: apps/feedback
@@ -33,6 +34,7 @@ externalConfigMaps:
   pipeline: [pipeline-config, redis-consumer-run, nov-full-20261212-run, delta-storage, spark-streaming-resources]
   runtimeMounts:
     - screen-live-clock-0756393dad8d
+    - live-history-append-cde0bc478547
     - nov-full-redis-writes-e8a80e59a2
     - redis-saved-restart-211-3c0737ca8f39
     - nov-full-delta-event-prune-4baecc647ec9

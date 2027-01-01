@@ -26,7 +26,10 @@ class Sources(unittest.TestCase):
         runtime = runpy.run_path(str(script))
         rules = yaml.safe_load((ROOT / "migration/ownership/sources.yaml").read_bytes())
         rendered = {}
-        for app in ("frontend", "redis-consumer", "delta"):
+        apps = ["frontend", "redis-consumer", "delta"]
+        if "live-redis-consumer" in rules["applications"]:
+            apps.append("live-redis-consumer")
+        for app in apps:
             raw = subprocess.check_output(["kubectl", "kustomize", str(ROOT / rules["applications"][app])])
             rendered[app] = list(yaml.safe_load_all(raw))
         required = runtime["bindings"](rendered, rules)
@@ -36,7 +39,11 @@ class Sources(unittest.TestCase):
         if native:
             expected.remove(runtime["MOUNTS"]["redis-consumer"].config)
         self.assertEqual({name for _, name, _ in required}, expected)
-        self.assertEqual(sum(map(len, required.values())), 6 if native else 7)
+        count = 6 if native else 7
+        if "live-redis-consumer" in rendered:
+            self.assertEqual(required["configmap", "live-history-append-cde0bc478547", False], {"refined.py"})
+            count += 1
+        self.assertEqual(sum(map(len, required.values())), count)
         self.assertIn({"verify-saved-restart.py", "partitioned_restart.py"}, required.values())
         bad = deepcopy(rules)
         bad["externalConfigMaps"]["runtimeMounts"].pop()

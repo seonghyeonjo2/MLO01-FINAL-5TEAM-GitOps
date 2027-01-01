@@ -14,6 +14,16 @@ spec:
       labels:
         app: mlflow
     spec:
+      # Keep tracking available on another worker when k8s-03 cannot fit.
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/hostname
+                    operator: In
+                    values: [k8s-03]
       imagePullSecrets:
         - name: team5-dockerhub
       automountServiceAccountToken: false

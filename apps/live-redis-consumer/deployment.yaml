@@ -1,0 +1,135 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: live-redis-consumer
+  namespace: default
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: live-redis-consumer
+  template:
+    metadata:
+      labels:
+        app: live-redis-consumer
+        owner: data-pipeline
+        scope: live
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: k8s-01
+      terminationGracePeriodSeconds: 30
+      imagePullSecrets:
+        - name: team5-dockerhub
+      initContainers:
+        - name: provide-prometheus-client
+          image: seonghyeonjo2/final-project:api-sha-ab54bdf@sha256:5e50dd185b23aec4bb25bc025109684e84be87d1ddde88b5e9fdd904534260c2
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+          command:
+            - python
+            - -B
+            - -c
+            - >-
+              import shutil, prometheus_client, pathlib;
+              shutil.copytree(pathlib.Path(prometheus_client.__file__).parent,
+              '/shared/prometheus_client', dirs_exist_ok=True, ignore=shutil.ignore_patterns('__pycache__'))
+          volumeMounts:
+            - name: metrics-library
+              mountPath: /shared
+      containers:
+        - name: redis-consumer
+          image: seonghyeonjo2/final-project:data06-sha-08297bd@sha256:979d426f08847b239b2ab54edd2111fcae23ba6a0d0c70693452c2b182b2359e
+          imagePullPolicy: IfNotPresent
+          command: [python3, -u, /opt/data06/stream.py]
+          args:
+            - --stage
+            - redis
+            - --continuous
+            - --redis-direct
+            - --redis-direct-offsets
+            - kafka
+            - --kafka
+            - $(KAFKA_BOOTSTRAP_SERVERS)
+            - --run-id
+            - $(RUN_ID)
+            - --topic
+            - $(ACTION_TOPIC)
+            - --refined-topic
+            - $(REFINED_TOPIC)
+            - --prediction-topic
+            - rec_conversion_request
+            - --prediction-input-calculator
+            - libs.features.redis_purchase_inputs:calculate
+            - --prediction-input-version
+            - sequence-input-v1
+            - --benchmark-progress
+            - --live-action-clock
+            - --batch-size
+            - "100"
+          envFrom:
+            - configMapRef:
+                name: redis-consumer-run
+          # Explicit live bindings take precedence over replay defaults from envFrom.
+          env:
+            - name: KAFKA_BOOTSTRAP_SERVERS
+              value: 192.168.0.237:9092,192.168.0.238:9092,192.168.0.239:9092
+            - name: DATA06_REDIS_URL
+              valueFrom:
+                secretKeyRef: {name: frontend-env, key: REDIS_URL}
+            - name: DATA06_INTEREST_STORAGE_FORMAT
+              value: compressed
+            - name: DATA06_USER_STATE_STORAGE_FORMAT
+              value: compressed
+            - name: RUN_ID
+              valueFrom:
+                configMapKeyRef: {name: live-web-20261214-run, key: RUN_ID}
+            - name: ACTION_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: live-web-20261214-run, key: ACTION_TOPIC}
+            - name: REFINED_TOPIC
+              valueFrom:
+                configMapKeyRef: {name: live-web-20261214-run, key: REFINED_TOPIC}
+            - name: DATA06_REPLAY_SPEED
+              valueFrom:
+                configMapKeyRef: {name: live-web-20261214-run, key: DATA06_REPLAY_SPEED}
+            - name: DATA06_DECISION_ID_RETENTION_SECONDS
+              valueFrom:
+                configMapKeyRef: {name: nov-full-20261212-run, key: DATA06_DECISION_ID_RETENTION_SECONDS}
+            - name: DATA06_STARTING_OFFSETS_JSON
+              valueFrom:
+                configMapKeyRef: {name: live-web-20261214-run, key: DATA06_STARTING_OFFSETS_JSON}
+          ports:
+            - name: apply-metrics
+              containerPort: 9110
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: 9110
+            periodSeconds: 5
+            timeoutSeconds: 2
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {cpu: "1", memory: 768Mi}
+          volumeMounts:
+            - name: state
+              mountPath: /state
+            - name: metrics-library
+              mountPath: /opt/data06/prometheus_client
+              subPath: prometheus_client
+              readOnly: true
+            - name: live-history
+              mountPath: /opt/data06/refined.py
+              subPath: refined.py
+              readOnly: true
+      volumes:
+        - name: state
+          emptyDir: {}
+        - name: metrics-library
+          emptyDir: {}
+        - name: live-history
+          configMap:
+            name: live-history-append-cde0bc478547
