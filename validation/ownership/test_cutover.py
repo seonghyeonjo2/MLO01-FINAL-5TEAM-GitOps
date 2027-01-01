@@ -185,7 +185,13 @@ class Cutover(unittest.TestCase):
             plan = release.build_plan(candidate, feedback=False, streams=True, profile='spark-nov-full')
             approved_scope, _ = release.deployment_policy.targets(plan)
             self.assertEqual(set(approved_scope), expected_apps | {'airflow-worker-release'})
-            selected = release.preview(plan)['applications']
+            preview = release.preview(plan)['applications']
+        # A shared image can mention the registration-only consumer without approving it.
+        if 'live-redis-consumer' in preview:
+            self.assertEqual(preview['live-redis-consumer']['action'], 'hold-cutover')
+            self.assertNotIn('live-redis-consumer', approved_scope)
+        selected = {name: item for name, item in preview.items() if name in approved_scope}
+        self.assertEqual(set(preview) - set(selected), {'live-redis-consumer'} & set(preview))
         self.assertEqual(set(selected), expected_apps)
         for name, item in selected.items():
             self.assertIn(item['action'], ('sync', 'guarded'))
@@ -245,10 +251,27 @@ class Cutover(unittest.TestCase):
         with self.assertRaises((ValueError, KeyError, gitops_check.subprocess.CalledProcessError)):
             gitops_check.validate(self.root)
 
+    def test_live_redis_cannot_inherit_replay_inputs(self):
+        path = self.root / 'apps/live-redis-consumer'
+        if not path.exists():
+            self.assertNotIn('live-redis-consumer', ci.ownership_map(self.root))
+            return
+        doc = yaml.safe_load(subprocess.check_output(['kubectl', 'kustomize', str(path)]))
+        gitops_check.live_redis_registration([doc])
+        worker, = doc['spec']['template']['spec']['containers']
+        run, = [item for item in worker['env'] if item['name'] == 'RUN_ID']
+        run['valueFrom']['configMapKeyRef']['name'] = 'redis-consumer-run'
+        with self.assertRaisesRegex(ValueError, 'Unexpected live Redis source'):
+            gitops_check.live_redis_registration([doc])
+
     def test_plan_freezes_only_checked_inputs(self):
         plan = self.root / 'plan.json'
         revision = 'a' * 40
-        plan.write_text(json.dumps({'gitops_revision': revision}))
+        plan.write_text(json.dumps({
+            'gitops_revision': revision,
+            'ci': {'checks': [], 'builds': {}, 'validate_manifests': ['frontend', 'airflow-task-release']},
+            'cd_candidates': {'images': {}},
+        }))
         with patch.object(sys, 'argv', ['check', '--plan', str(plan), str(self.root)]):
             with patch.object(ci, 'checkout_revision', side_effect=[revision, 'b' * 40]):
                 with self.assertRaisesRegex(ValueError, 'changed during checks'):
