@@ -204,7 +204,14 @@ class Templates(unittest.TestCase):
         entry, = [item for item in container["env"] if item["name"] == "KAFKA_BOOTSTRAP_SERVERS"]
         entry.clear()
         entry.update(name="KAFKA_BOOTSTRAP_SERVERS", value="offline.invalid:9092")
+        # The offline job and simulated rollout must use the same synthetic run.
+        annotations = consumer["spec"]["template"]["metadata"].setdefault("annotations", {})
+        annotations["team5.io/replay-run"] = self.settings["RUN_ID"]
         return consumer
+
+    def test_stale_consumer_rollout_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "stale consumer rollout"):
+            refs.linked_consumer(self.consumer_fixture(), "different-run")
 
     def test_effective_dependencies(self):
         run = self.settings["RUN_ID"]
@@ -245,7 +252,9 @@ class Templates(unittest.TestCase):
                              ":daily-batch-sha-" not in data["image"])
             check_dependencies(evidence, run, data["image"])
             maps = {"redis-consumer-run": self.settings, "nov-full-20261212-run": self.settings.copy(),
-                    "airflow-training": {"REPLAY_RUN_ID": run},
+                    "airflow-training": {"REPLAY_RUN_ID": run,
+                                         "REPLAY_FIRST_CUTOFF_UTC": "2019-11-27T00:00:00Z",
+                                         "REPLAY_INTERVAL_HOURS": "6"},
                     "pipeline-config": {"KAFKA_BOOTSTRAP_SERVERS": "offline.invalid:9092"}}
             targets = {"replay": [{"data": self.current["replay"]}], "day-close": [{"data": data}]}
             refs.job_snapshot(targets, maps, evidence, run, self.consumer_fixture())
