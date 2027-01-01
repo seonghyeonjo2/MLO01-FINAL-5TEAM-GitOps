@@ -44,7 +44,7 @@ spec:
         - name: team5-dockerhub
       initContainers:
         - name: copy-static
-          image: seonghyeonjo2/final-project:web-sha-08297bd@sha256:7923d2d8d19850c9436bbd1c7bb1ae34b48d54df21da8e646ad6b6aaeb80840b
+          image: seonghyeonjo2/final-project:web-sha-1138486@sha256:7e7c33e1d60049da1f056425da5d6eff4270e8ee44f2305dc5c866cc0880de1c
           command: ["cp", "-R", "/app/static/.", "/shared-static/"]
           volumeMounts:
             - name: static
@@ -79,7 +79,7 @@ spec:
             preStop:
               exec:
                 command: ["python", "-c", "import time; time.sleep(15)"]
-          image: seonghyeonjo2/final-project:web-sha-08297bd@sha256:7923d2d8d19850c9436bbd1c7bb1ae34b48d54df21da8e646ad6b6aaeb80840b
+          image: seonghyeonjo2/final-project:web-sha-1138486@sha256:7e7c33e1d60049da1f056425da5d6eff4270e8ee44f2305dc5c866cc0880de1c
           # Optional references keep the storefront usable before test credentials exist.
           # When enabled, block readiness before serving requests with a bad configuration.
           startupProbe:
@@ -146,6 +146,8 @@ spec:
             - name: SCREEN_BEHAVIOR_SCOPE
               valueFrom:
                 configMapKeyRef: {name: frontend-runtime, key: SCREEN_BEHAVIOR_SCOPE}
+            - name: LIVE_VIEW_RECEIPT_LOOKUP
+              value: "1"
           volumeMounts:
             - name: recommendation-token
               mountPath: /run/secrets
